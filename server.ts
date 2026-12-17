@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server, type Socket } from 'socket.io';
+import { Redis } from '@upstash/redis';
 import { createServer as createViteServer } from 'vite';
 import { maskSensitiveContent } from './server/filters.ts';
 import {
@@ -71,6 +72,67 @@ const countedSessions = new Set<string>();
 const ADMIN_KEY_WITH_HASH = 'NaimmM.MBSTU#';
 const ADMIN_KEY_NO_HASH = 'NaimmM.MBSTU';
 
+const REDIS_KEYS = {
+  totalVisits: 'stats:total_visits',
+  totalMatches: 'stats:total_matches',
+  totalMessages: 'stats:total_messages',
+  peakOnline: 'stats:peak_online',
+} as const;
+
+function cleanEnvValue(raw?: string): string {
+  if (!raw) return '';
+  let val = raw.trim();
+  if (
+    (val.startsWith('"') && val.endsWith('"')) ||
+    (val.startsWith("'") && val.endsWith("'"))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function cleanUpstashToken(raw?: string): string {
+  let val = cleanEnvValue(raw);
+  if (val.toLowerCase().startsWith('bearer ')) {
+    val = val.slice(7).trim();
+  }
+  return val;
+}
+
+function isValidUpstashUrl(value: string): boolean {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+const upstashUrl = cleanEnvValue(process.env.UPSTASH_REDIS_REST_URL);
+const upstashToken = cleanUpstashToken(process.env.UPSTASH_REDIS_REST_TOKEN);
+
+let redis: Redis | null =
+  isValidUpstashUrl(upstashUrl) && upstashToken.length > 0
+    ? new Redis({ url: upstashUrl, token: upstashToken })
+    : null;
+let redisFallbackNotice: string | null = null;
+
+function handleRedisError(context: string, err: unknown) {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/WRONGPASS|unauthorized|invalid.*token|NOPERM|ERR invalid/i.test(message)) {
+    if (redis !== null) {
+      redis = null;
+      redisFallbackNotice = 'In-memory counters (check Upstash Redis token in env)';
+      console.warn(
+        `[admin-stats] Upstash Redis disabled after ${context} auth rejection (${message}). Falling back cleanly to in-memory counters.`
+      );
+    }
+    return;
+  }
+  console.warn(`[admin-stats] Upstash Redis ${context} warning:`, message);
+}
+
 const analytics = {
   totalVisits: 0,
   totalMatches: 0,
@@ -78,6 +140,71 @@ const analytics = {
   peakOnline: 0,
   startedAt: Date.now(),
 };
+
+function recordVisit() {
+  analytics.totalVisits += 1;
+  if (redis) {
+    void redis.incr(REDIS_KEYS.totalVisits).catch((err) => {
+      handleRedisError('incr total_visits', err);
+    });
+  }
+}
+
+function recordMatch() {
+  analytics.totalMatches += 1;
+  if (redis) {
+    void redis.incr(REDIS_KEYS.totalMatches).catch((err) => {
+      handleRedisError('incr total_matches', err);
+    });
+  }
+}
+
+function recordMessage() {
+  analytics.totalMessages += 1;
+  if (redis) {
+    void redis.incr(REDIS_KEYS.totalMessages).catch((err) => {
+      handleRedisError('incr total_messages', err);
+    });
+  }
+}
+
+let peakSyncInFlight = false;
+
+async function syncPeakOnline(currentOnline: number): Promise<number> {
+  if (currentOnline > analytics.peakOnline) {
+    analytics.peakOnline = currentOnline;
+  }
+
+  if (!redis) {
+    return analytics.peakOnline;
+  }
+
+  try {
+    const storedRaw = await redis.get<number | string>(REDIS_KEYS.peakOnline);
+    const storedPeak = Number(storedRaw) || 0;
+    if (currentOnline > storedPeak) {
+      await redis.set(REDIS_KEYS.peakOnline, currentOnline);
+      analytics.peakOnline = Math.max(analytics.peakOnline, currentOnline);
+      return currentOnline;
+    }
+    analytics.peakOnline = Math.max(analytics.peakOnline, storedPeak);
+    return storedPeak;
+  } catch (err) {
+    handleRedisError('peak_online sync', err);
+    return analytics.peakOnline;
+  }
+}
+
+function maybeBumpPeakOnline(currentOnline: number) {
+  if (currentOnline <= analytics.peakOnline) return;
+  analytics.peakOnline = currentOnline;
+
+  if (!redis || peakSyncInFlight) return;
+  peakSyncInFlight = true;
+  void syncPeakOnline(currentOnline).finally(() => {
+    peakSyncInFlight = false;
+  });
+}
 
 function isValidFaculty(value: unknown): value is FacultyTag {
   return typeof value === 'string' && (FACULTY_TAGS as readonly string[]).includes(value);
@@ -207,7 +334,7 @@ function createRoom(
   activeRooms.set(roomId, room);
   socketToRoom.set(socketA.id, roomId);
   socketToRoom.set(socketB.id, roomId);
-  analytics.totalMatches += 1;
+  recordMatch();
 
   socketA.join(roomId);
   socketB.join(roomId);
@@ -265,11 +392,20 @@ async function bootstrap() {
     pingTimeout: 15000,
   });
 
+  if (redis) {
+    try {
+      const storedPeak = Number(await redis.get<number | string>(REDIS_KEYS.peakOnline)) || 0;
+      if (storedPeak > analytics.peakOnline) {
+        analytics.peakOnline = storedPeak;
+      }
+    } catch (err) {
+      handleRedisError('startup peak_online read', err);
+    }
+  }
+
   const broadcastOnlineCount = () => {
     const count = io.of('/').sockets.size;
-    if (count > analytics.peakOnline) {
-      analytics.peakOnline = count;
-    }
+    maybeBumpPeakOnline(count);
     io.emit('online_count', count);
   };
 
@@ -283,7 +419,7 @@ async function bootstrap() {
     });
   });
 
-  app.get('/admin-stats', (req, res) => {
+  app.get('/admin-stats', async (req, res) => {
     const providedKey = typeof req.query.key === 'string' ? req.query.key : '';
     if (providedKey !== ADMIN_KEY_WITH_HASH && providedKey !== ADMIN_KEY_NO_HASH) {
       res.status(403).type('text/plain').send('Forbidden');
@@ -291,18 +427,58 @@ async function bootstrap() {
     }
 
     const onlineNow = io.of('/').sockets.size;
-    if (onlineNow > analytics.peakOnline) {
-      analytics.peakOnline = onlineNow;
+    let totalVisits = analytics.totalVisits;
+    let totalMatches = analytics.totalMatches;
+    let totalMessages = analytics.totalMessages;
+    let peakOnline = Math.max(analytics.peakOnline, onlineNow);
+    let persistenceLabel = redisFallbackNotice || 'In-memory counters only';
+
+    if (redis) {
+      try {
+        const [visitsRaw, matchesRaw, messagesRaw, peakRaw] = await redis.mget<
+          [
+            number | string | null,
+            number | string | null,
+            number | string | null,
+            number | string | null,
+          ]
+        >(
+          REDIS_KEYS.totalVisits,
+          REDIS_KEYS.totalMatches,
+          REDIS_KEYS.totalMessages,
+          REDIS_KEYS.peakOnline
+        );
+
+        totalVisits = Number(visitsRaw) || 0;
+        totalMatches = Number(matchesRaw) || 0;
+        totalMessages = Number(messagesRaw) || 0;
+
+        const storedPeak = Number(peakRaw) || 0;
+        if (onlineNow > storedPeak) {
+          peakOnline = onlineNow;
+          await redis.set(REDIS_KEYS.peakOnline, onlineNow);
+        } else {
+          peakOnline = storedPeak;
+        }
+        analytics.peakOnline = Math.max(analytics.peakOnline, peakOnline);
+        persistenceLabel = 'All-time totals persisted in Upstash Redis';
+      } catch (err) {
+        handleRedisError('/admin-stats fetch', err);
+        persistenceLabel = redisFallbackNotice || persistenceLabel;
+        analytics.peakOnline = peakOnline;
+      }
+    } else {
+      analytics.peakOnline = peakOnline;
     }
 
     const statsPayload = {
-      totalVisits: analytics.totalVisits,
+      totalVisits,
       onlineNow,
       waitingInQueue: waitingQueue.length,
       activeChats: activeRooms.size,
-      totalMatches: analytics.totalMatches,
-      totalMessages: analytics.totalMessages,
-      peakOnline: analytics.peakOnline,
+      totalMatches,
+      totalMessages,
+      peakOnline,
       uptimeSeconds: Math.floor((Date.now() - analytics.startedAt) / 1000),
       updatedAt: new Date().toISOString(),
     };
@@ -391,7 +567,7 @@ async function bootstrap() {
       <div class="card"><div class="label">Uptime (sec)</div><div class="val" id="uptimeSeconds">${statsPayload.uptimeSeconds}</div></div>
     </div>
     <div class="foot">
-      <span>In-memory counters only · No private chat data exposed</span>
+      <span>${persistenceLabel} · Live rooms in memory · No private chat data stored</span>
     </div>
   </div>
   <script>
@@ -427,10 +603,10 @@ async function bootstrap() {
           countedSessions.clear();
         }
         countedSessions.add(sessionId);
-        analytics.totalVisits += 1;
+        recordVisit();
       }
     } else {
-      analytics.totalVisits += 1;
+      recordVisit();
     }
 
     broadcastOnlineCount();
@@ -589,7 +765,7 @@ async function bootstrap() {
         }
 
         room.counts[socket.id] = (room.counts[socket.id] || 0) + 1;
-        analytics.totalMessages += 1;
+        recordMessage();
 
         const [u1, u2] = room.users;
         const partnerId = u1 === socket.id ? u2 : u1;
