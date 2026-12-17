@@ -5,11 +5,13 @@ import {
   CheckCheck,
   Flag,
   Home,
+  Reply,
   Send,
   ShieldAlert,
   SkipForward,
   SmilePlus,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { MBSTU_ICEBREAKERS } from '../data/icebreakers';
 import {
@@ -20,6 +22,7 @@ import {
   type FacultyTag,
   type FriendGateState,
   type ReactionEmoji,
+  type ReplyContext,
 } from '../types/chat';
 import { exportChatSnapshotAsPng } from '../utils/friendsStorage';
 
@@ -33,7 +36,7 @@ interface ChatViewProps {
   partnerTyping: boolean;
   endReason: EndReason | null;
   friendGate: FriendGateState;
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string, replyTo?: ReplyContext) => void;
   onTypingChange: (isTyping: boolean) => void;
   onToggleReaction: (messageId: string, emoji: ReactionEmoji) => void;
   onSaveFriend: (alias: string) => void;
@@ -41,6 +44,9 @@ interface ChatViewProps {
   onReport: () => void;
   onBackHome: () => void;
 }
+
+const SWIPE_REPLY_THRESHOLD = 54;
+const SWIPE_MAX_OFFSET = 76;
 
 function formatTime(ts: number): string {
   try {
@@ -72,6 +78,318 @@ function describeEndReason(reason: EndReason | null): string {
   }
 }
 
+interface MessageRowProps {
+  msg: ChatMessage;
+  phase: Extract<ChatPhase, 'chatting' | 'ended'>;
+  clientId: string;
+  isLastSeen: boolean;
+  isHighlighted: boolean;
+  openPickerId: string | null;
+  setOpenPickerId: React.Dispatch<React.SetStateAction<string | null>>;
+  onToggleReaction: (messageId: string, emoji: ReactionEmoji) => void;
+  onSelectReply: (msg: ChatMessage) => void;
+  onJumpToMessage: (messageId: string) => void;
+  registerNode: (id: string, node: HTMLDivElement | null) => void;
+}
+
+function SwipeableMessageRow({
+  msg,
+  phase,
+  clientId,
+  isLastSeen,
+  isHighlighted,
+  openPickerId,
+  setOpenPickerId,
+  onToggleReaction,
+  onSelectReply,
+  onJumpToMessage,
+  registerNode,
+}: MessageRowProps) {
+  const [dragX, setDragX] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+
+  const touchStateRef = useRef<{
+    startX: number;
+    startY: number;
+    axis: 'x' | 'y' | null;
+    triggered: boolean;
+  } | null>(null);
+
+  const isMe = msg.sender === 'me';
+  const reactionEntries = Object.entries(msg.reactions || {});
+  const reactionCounts = new Map<ReactionEmoji, { count: number; mine: boolean }>();
+
+  for (const [reactorId, emojis] of reactionEntries) {
+    for (const emoji of emojis) {
+      const prev = reactionCounts.get(emoji) || { count: 0, mine: false };
+      reactionCounts.set(emoji, {
+        count: prev.count + 1,
+        mine: prev.mine || reactorId === clientId,
+      });
+    }
+  }
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (phase !== 'chatting' || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    touchStateRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      axis: null,
+      triggered: false,
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = touchStateRef.current;
+    if (!state || phase !== 'chatting' || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+
+    if (!state.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) >= Math.abs(dx)) {
+        state.axis = 'y';
+        return;
+      }
+      state.axis = 'x';
+      setIsSwiping(true);
+    }
+
+    if (state.axis !== 'x') return;
+
+    if (dx > 0) {
+      const clamped = Math.min(dx * 0.85, SWIPE_MAX_OFFSET);
+      setDragX(clamped);
+      if (clamped >= SWIPE_REPLY_THRESHOLD && !state.triggered) {
+        state.triggered = true;
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate(10);
+          } catch {
+            // Ignore vibration failures
+          }
+        }
+      }
+    } else {
+      setDragX(0);
+    }
+  };
+
+  const finishTouch = () => {
+    const state = touchStateRef.current;
+    if (state && state.axis === 'x' && dragX >= SWIPE_REPLY_THRESHOLD && phase === 'chatting') {
+      onSelectReply(msg);
+    }
+    touchStateRef.current = null;
+    setIsSwiping(false);
+    setDragX(0);
+  };
+
+  const swipeProgress = Math.min(dragX / SWIPE_REPLY_THRESHOLD, 1);
+  const thresholdMet = dragX >= SWIPE_REPLY_THRESHOLD;
+
+  return (
+    <div
+      ref={(node) => registerNode(msg.id, node)}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={finishTouch}
+      onTouchCancel={finishTouch}
+      className={`relative touch-pan-y rounded-2xl transition-colors duration-300 ${
+        isHighlighted
+          ? 'ring-2 ring-teal-500/70 bg-teal-50/60 dark:bg-teal-950/35 px-2 py-1 -mx-2'
+          : ''
+      }`}
+    >
+      {/* Left Swipe Reply Indicator */}
+      {dragX > 2 && (
+        <div
+          aria-hidden="true"
+          className="absolute left-1 top-1/2 -translate-y-1/2 pointer-events-none flex items-center justify-center"
+          style={{
+            opacity: swipeProgress,
+            transform: `translateY(-50%) scale(${thresholdMet ? 1.12 : 0.85 + swipeProgress * 0.2})`,
+          }}
+        >
+          <div
+            className={`w-8 h-8 rounded-full flex items-center justify-center border transition-colors ${
+              thresholdMet
+                ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 border-teal-700 dark:border-teal-500'
+                : 'bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-400 border-teal-200 dark:border-teal-800'
+            }`}
+          >
+            <Reply className="w-4 h-4" />
+          </div>
+        </div>
+      )}
+
+      {/* Horizontally Draggable Bubble Container */}
+      <div
+        className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} ${
+          isSwiping ? '' : 'transition-transform duration-200 ease-out'
+        }`}
+        style={dragX > 0 ? { transform: `translateX(${dragX}px)` } : undefined}
+      >
+        <div
+          className={`group flex items-end gap-1 max-w-[85%] sm:max-w-[75%] ${
+            isMe ? 'flex-row-reverse' : 'flex-row'
+          }`}
+        >
+          <div
+            className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words whitespace-pre-wrap ${
+              isMe
+                ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 rounded-br-xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs'
+            }`}
+          >
+            {msg.replyTo && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onJumpToMessage(msg.replyTo!.id);
+                }}
+                className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-lg border-l-2 transition-colors block ${
+                  isMe
+                    ? 'bg-black/15 hover:bg-black/25 border-teal-200 dark:border-teal-950 text-white/95 dark:text-slate-950'
+                    : 'bg-slate-200/75 hover:bg-slate-200 dark:bg-slate-700/70 dark:hover:bg-slate-700 border-teal-600 dark:border-teal-400 text-slate-800 dark:text-slate-100'
+                }`}
+                title="Jump to original message"
+              >
+                <span className="block text-[11px] font-semibold leading-tight">
+                  {msg.replyTo.sender === 'me' ? 'You' : 'Stranger'}
+                </span>
+                <span className="block text-xs opacity-85 line-clamp-2 break-words mt-0.5">
+                  {msg.replyTo.text}
+                </span>
+              </button>
+            )}
+            <span>{msg.text}</span>
+          </div>
+
+          {phase === 'chatting' && (
+            <div className="relative shrink-0 flex items-center">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectReply(msg);
+                }}
+                className="hidden sm:flex min-h-[34px] min-w-[34px] rounded-full text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                aria-label="Reply to message"
+                title="Reply"
+              >
+                <Reply className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenPickerId((prev) => (prev === msg.id ? null : msg.id));
+                }}
+                className="min-h-[34px] min-w-[34px] rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                aria-label="React to message"
+                title="React"
+              >
+                <SmilePlus className="w-4 h-4" />
+              </button>
+
+              {openPickerId === msg.id && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`absolute bottom-10 z-20 flex items-center gap-0.5 p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg ${
+                    isMe ? 'right-0' : 'left-0'
+                  }`}
+                >
+                  {REACTION_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        onToggleReaction(msg.id, emoji);
+                        setOpenPickerId(null);
+                      }}
+                      className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-base flex items-center justify-center transition-transform active:scale-95"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Reaction Pills, Timestamp, Read Receipt & Privacy Mask Metadata */}
+        <div
+          className={`mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500 ${
+            isMe ? 'justify-end' : 'justify-start'
+          }`}
+        >
+          {Array.from(reactionCounts.entries()).map(([emoji, info]) => (
+            <button
+              key={emoji}
+              type="button"
+              disabled={phase !== 'chatting'}
+              onClick={() => onToggleReaction(msg.id, emoji)}
+              className={`px-1.5 py-0.5 rounded-md border text-xs inline-flex items-center gap-1 transition-colors ${
+                info.mine
+                  ? 'border-teal-600/50 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <span>{emoji}</span>
+              {info.count > 1 && <span className="font-mono-num">{info.count}</span>}
+            </button>
+          ))}
+          <span>{formatTime(msg.timestamp)}</span>
+          {isMe && (
+            <span
+              className="inline-flex items-center gap-0.5"
+              aria-label={
+                msg.status === 'seen'
+                  ? 'Seen'
+                  : msg.status === 'delivered'
+                    ? 'Delivered'
+                    : 'Sent'
+              }
+              title={
+                msg.status === 'seen'
+                  ? 'Seen'
+                  : msg.status === 'delivered'
+                    ? 'Delivered'
+                    : 'Sent'
+              }
+            >
+              {msg.status === 'seen' ? (
+                <>
+                  <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" />
+                  {isLastSeen && (
+                    <span className="text-sky-600 dark:text-sky-400 font-medium">Seen</span>
+                  )}
+                </>
+              ) : msg.status === 'delivered' ? (
+                <CheckCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+              ) : (
+                <Check className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+              )}
+            </span>
+          )}
+          {msg.masked && (
+            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+              <ShieldAlert className="w-3 h-3" />
+              <span>Privacy masked</span>
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ChatView({
   phase,
   theme,
@@ -91,6 +409,8 @@ export function ChatView({
   onBackHome,
 }: ChatViewProps) {
   const [draft, setDraft] = useState('');
+  const [replyingTo, setReplyingTo] = useState<ReplyContext | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [openPickerId, setOpenPickerId] = useState<string | null>(null);
   const [showAddFriendModal, setShowAddFriendModal] = useState(false);
   const [friendAlias, setFriendAlias] = useState('');
@@ -99,7 +419,10 @@ export function ChatView({
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const exportRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isTypingSentRef = useRef(false);
 
   const quickIcebreakers = useMemo(() => MBSTU_ICEBREAKERS.slice(0, 3), []);
@@ -118,10 +441,49 @@ export function ChatView({
   }, [messages.length, partnerTyping, phase]);
 
   useEffect(() => {
+    if (phase !== 'chatting' || messages.length === 0) {
+      setReplyingTo(null);
+    }
+  }, [phase, messages.length]);
+
+  useEffect(() => {
     return () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
     };
   }, []);
+
+  const registerMessageNode = (id: string, node: HTMLDivElement | null) => {
+    if (node) {
+      messageRefs.current.set(id, node);
+    } else {
+      messageRefs.current.delete(id);
+    }
+  };
+
+  const handleSelectReply = (msg: ChatMessage) => {
+    if (phase !== 'chatting' || msg.sender === 'system') return;
+    setReplyingTo({
+      id: msg.id,
+      sender: msg.sender,
+      text: msg.text.slice(0, 200),
+    });
+    setOpenPickerId(null);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+  };
+
+  const handleJumpToMessage = (targetId: string) => {
+    const el = messageRefs.current.get(targetId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    if (highlightTimeoutRef.current) clearTimeout(highlightTimeoutRef.current);
+    highlightTimeoutRef.current = setTimeout(() => {
+      setHighlightedMsgId(null);
+    }, 1600);
+  };
 
   const handleDraftChange = (val: string) => {
     setDraft(val);
@@ -158,8 +520,9 @@ export function ChatView({
     const trimmed = draft.trim();
     if (!trimmed) return;
 
-    onSendMessage(trimmed);
+    onSendMessage(trimmed, replyingTo || undefined);
     setDraft('');
+    setReplyingTo(null);
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     if (isTypingSentRef.current) {
       isTypingSentRef.current = false;
@@ -274,7 +637,7 @@ export function ChatView({
 
       {/* Scrollable Message Feed */}
       <div
-        className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3"
+        className="flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4 space-y-3"
         onClick={() => {
           if (openPickerId) setOpenPickerId(null);
         }}
@@ -307,148 +670,22 @@ export function ChatView({
           </div>
         )}
 
-        {messages.map((msg) => {
-          const isMe = msg.sender === 'me';
-          const reactionEntries = Object.entries(msg.reactions || {});
-          const reactionCounts = new Map<ReactionEmoji, { count: number; mine: boolean }>();
-
-          for (const [reactorId, emojis] of reactionEntries) {
-            for (const emoji of emojis) {
-              const prev = reactionCounts.get(emoji) || { count: 0, mine: false };
-              reactionCounts.set(emoji, {
-                count: prev.count + 1,
-                mine: prev.mine || reactorId === clientId,
-              });
-            }
-          }
-
-          return (
-            <div
-              key={msg.id}
-              className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
-            >
-              <div
-                className={`group flex items-end gap-1.5 max-w-[85%] sm:max-w-[75%] ${
-                  isMe ? 'flex-row-reverse' : 'flex-row'
-                }`}
-              >
-                <div
-                  className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words whitespace-pre-wrap ${
-                    isMe
-                      ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 rounded-br-xs'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs'
-                  }`}
-                >
-                  {msg.text}
-                </div>
-
-                {phase === 'chatting' && (
-                  <div className="relative shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOpenPickerId((prev) => (prev === msg.id ? null : msg.id));
-                      }}
-                      className="min-h-[36px] min-w-[36px] rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                      aria-label="React to message"
-                    >
-                      <SmilePlus className="w-4 h-4" />
-                    </button>
-
-                    {openPickerId === msg.id && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className={`absolute bottom-10 z-20 flex items-center gap-0.5 p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg ${
-                          isMe ? 'right-0' : 'left-0'
-                        }`}
-                      >
-                        {REACTION_EMOJIS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => {
-                              onToggleReaction(msg.id, emoji);
-                              setOpenPickerId(null);
-                            }}
-                            className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-base flex items-center justify-center transition-transform active:scale-95"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Reaction Pills & Timestamp/Filter metadata */}
-              <div
-                className={`mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500 ${
-                  isMe ? 'justify-end' : 'justify-start'
-                }`}
-              >
-                {Array.from(reactionCounts.entries()).map(([emoji, info]) => (
-                  <button
-                    key={emoji}
-                    type="button"
-                    disabled={phase !== 'chatting'}
-                    onClick={() => onToggleReaction(msg.id, emoji)}
-                    className={`px-1.5 py-0.5 rounded-md border text-xs inline-flex items-center gap-1 transition-colors ${
-                      info.mine
-                        ? 'border-teal-600/50 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <span>{emoji}</span>
-                    {info.count > 1 && <span className="font-mono-num">{info.count}</span>}
-                  </button>
-                ))}
-                <span>{formatTime(msg.timestamp)}</span>
-                {isMe && (
-                  <span
-                    className="inline-flex items-center gap-0.5"
-                    aria-label={
-                      msg.status === 'seen'
-                        ? 'Seen'
-                        : msg.status === 'delivered'
-                          ? 'Delivered'
-                          : 'Sent'
-                    }
-                    title={
-                      msg.status === 'seen'
-                        ? 'Seen'
-                        : msg.status === 'delivered'
-                          ? 'Delivered'
-                          : 'Sent'
-                    }
-                  >
-                    {msg.status === 'seen' ? (
-                      <>
-                        <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" />
-                        {msg.id === lastSeenMessageId && (
-                          <span className="text-sky-600 dark:text-sky-400 font-medium">
-                            Seen
-                          </span>
-                        )}
-                      </>
-                    ) : msg.status === 'delivered' ? (
-                      <CheckCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-                    )}
-                  </span>
-                )}
-                {msg.masked && (
-                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                    <ShieldAlert className="w-3 h-3" />
-                    <span>Privacy masked</span>
-                  </span>
-                )}
-              </div>
-            </div>
-          );
-        })}
+        {messages.map((msg) => (
+          <SwipeableMessageRow
+            key={msg.id}
+            msg={msg}
+            phase={phase}
+            clientId={clientId}
+            isLastSeen={msg.id === lastSeenMessageId}
+            isHighlighted={msg.id === highlightedMsgId}
+            openPickerId={openPickerId}
+            setOpenPickerId={setOpenPickerId}
+            onToggleReaction={onToggleReaction}
+            onSelectReply={handleSelectReply}
+            onJumpToMessage={handleJumpToMessage}
+            registerNode={registerMessageNode}
+          />
+        ))}
 
         {friendGate.partnerSaved && !friendGate.iSaved && phase === 'chatting' && (
           <div className="text-center py-1">
@@ -473,7 +710,7 @@ export function ChatView({
         <div ref={listEndRef} />
       </div>
 
-      {/* Ended Banner OR Message Composer */}
+      {/* Ended Banner OR Reply Preview + Message Composer */}
       {phase === 'ended' ? (
         <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131c26] space-y-3">
           <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 text-center">
@@ -512,34 +749,55 @@ export function ChatView({
           </div>
         </div>
       ) : (
-        <form
-          onSubmit={handleSubmit}
-          className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1722] flex items-end gap-2"
-        >
-          <textarea
-            value={draft}
-            onChange={(e) => handleDraftChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
-            placeholder="Message in English or বাংলা..."
-            rows={1}
-            maxLength={1000}
-            className="flex-1 min-h-[44px] max-h-28 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
-          <button
-            type="submit"
-            disabled={!draft.trim()}
-            className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
-            aria-label="Send message"
-          >
-            <Send className="w-4 h-4" />
-            <span className="hidden sm:inline">Send</span>
-          </button>
-        </form>
+        <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1722]">
+          {replyingTo && (
+            <div className="px-3 sm:px-4 pt-2.5 pb-1 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-900/50 border-b border-slate-100 dark:border-slate-800/80">
+              <div className="min-w-0 flex-1 border-l-2 border-teal-600 dark:border-teal-400 pl-2.5 py-0.5">
+                <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 leading-tight">
+                  Replying to {replyingTo.sender === 'me' ? 'You' : 'Stranger'}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                  {replyingTo.text}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplyingTo(null)}
+                className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 transition-colors"
+                aria-label="Cancel reply"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="p-3 sm:p-4 flex items-end gap-2">
+            <textarea
+              ref={inputRef}
+              value={draft}
+              onChange={(e) => handleDraftChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSubmit();
+                }
+              }}
+              placeholder="Message in English or বাংলা..."
+              rows={1}
+              maxLength={1000}
+              className="flex-1 min-h-[44px] max-h-28 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
+            />
+            <button
+              type="submit"
+              disabled={!draft.trim()}
+              className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+              aria-label="Send message"
+            >
+              <Send className="w-4 h-4" />
+              <span className="hidden sm:inline">Send</span>
+            </button>
+          </form>
+        </div>
       )}
 
       {/* Add Friend Modal (10-Message Friend Gate) */}
@@ -627,7 +885,15 @@ export function ChatView({
                   <div
                     className={`png-export-bubble ${isMe ? 'is-me' : 'is-stranger'}`}
                   >
-                    {msg.text}
+                    {msg.replyTo && (
+                      <div className="png-export-quote">
+                        <div className="png-export-quote-sender">
+                          {msg.replyTo.sender === 'me' ? 'You' : 'Stranger'}
+                        </div>
+                        <div>{msg.replyTo.text}</div>
+                      </div>
+                    )}
+                    <div>{msg.text}</div>
                   </div>
                   {emojis.length > 0 && (
                     <div className="png-export-reactions">

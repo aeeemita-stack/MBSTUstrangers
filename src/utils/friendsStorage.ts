@@ -175,6 +175,23 @@ const EXPORT_HEX_CSS = `
     background-color: #1e293b;
     color: #f1f5f9;
   }
+  .png-export-quote {
+    margin-bottom: 6px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    border-left: 2px solid #14b8a6;
+    background-color: rgba(15, 23, 42, 0.06);
+    font-size: 11px;
+    line-height: 1.35;
+  }
+  .png-export-bubble.is-me .png-export-quote {
+    background-color: rgba(0, 0, 0, 0.16);
+    border-left-color: #99f6e4;
+  }
+  .png-export-shell.is-dark .png-export-bubble.is-stranger .png-export-quote {
+    background-color: rgba(255, 255, 255, 0.07);
+  }
+  .png-export-quote-sender { font-weight: 700; margin-bottom: 2px; }
   .png-export-time { font-size: 10px; margin-top: 4px; color: #94a3b8; }
   .png-export-reactions { display: flex; gap: 4px; margin-top: 4px; font-size: 12px; }
   .png-export-footer {

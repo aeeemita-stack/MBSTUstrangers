@@ -20,6 +20,12 @@ export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
 
 export type MessageStatus = 'sent' | 'delivered' | 'seen';
 
+export interface ReplyContext {
+  id: string;
+  sender: 'me' | 'stranger';
+  text: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'me' | 'stranger' | 'system';
@@ -27,6 +33,7 @@ export interface ChatMessage {
   timestamp: number;
   status?: MessageStatus;
   masked?: boolean;
+  replyTo?: ReplyContext;
   reactions: Record<string, ReactionEmoji[]>;
 }
 
@@ -38,6 +45,7 @@ export interface ServerMessagePayload {
   timestamp: number;
   status?: MessageStatus;
   masked: boolean;
+  replyTo?: ReplyContext;
   reactions: Record<string, ReactionEmoji[]>;
 }
 

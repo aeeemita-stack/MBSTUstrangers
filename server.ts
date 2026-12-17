@@ -518,63 +518,100 @@ async function bootstrap() {
       socket.emit('queue:left');
     });
 
-    socket.on('chat:message', (payload: { text?: string; tempId?: string }) => {
-      const roomId = socketToRoom.get(socket.id);
-      if (!roomId) return;
-      const room = activeRooms.get(roomId);
-      if (!room) return;
+    socket.on(
+      'chat:message',
+      (payload: {
+        text?: string;
+        tempId?: string;
+        replyTo?: { id?: string; sender?: 'me' | 'stranger'; text?: string };
+      }) => {
+        const roomId = socketToRoom.get(socket.id);
+        if (!roomId) return;
+        const room = activeRooms.get(roomId);
+        if (!room) return;
 
-      const rawText = typeof payload?.text === 'string' ? payload.text : '';
-      const { maskedText, hadMasked } = maskSensitiveContent(rawText);
-      if (!maskedText) return;
+        const rawText = typeof payload?.text === 'string' ? payload.text : '';
+        const { maskedText, hadMasked } = maskSensitiveContent(rawText);
+        if (!maskedText) return;
 
-      const tempId =
-        typeof payload?.tempId === 'string' && payload.tempId.length > 0
-          ? payload.tempId.slice(0, 64)
-          : undefined;
+        const tempId =
+          typeof payload?.tempId === 'string' && payload.tempId.length > 0
+            ? payload.tempId.slice(0, 64)
+            : undefined;
 
-      const message: ServerMessagePayload = {
-        id: crypto.randomUUID(),
-        tempId,
-        senderClientId: room.clientIds[socket.id],
-        text: maskedText,
-        timestamp: Date.now(),
-        status: 'sent',
-        masked: hadMasked,
-        reactions: {},
-      };
+        let senderReplyTo: { id: string; sender: 'me' | 'stranger'; text: string } | undefined;
+        let partnerReplyTo: { id: string; sender: 'me' | 'stranger'; text: string } | undefined;
 
-      // Keep only last 20 messages in memory solely for report safety review
-      room.messages.push(message);
-      if (room.messages.length > 20) {
-        room.messages.shift();
-      }
+        if (
+          payload?.replyTo &&
+          typeof payload.replyTo.id === 'string' &&
+          payload.replyTo.id.length > 0 &&
+          typeof payload.replyTo.text === 'string'
+        ) {
+          const replyId = payload.replyTo.id.slice(0, 64);
+          const replyRawText = payload.replyTo.text.slice(0, 200);
+          const { maskedText: maskedReplyText } = maskSensitiveContent(replyRawText);
+          if (maskedReplyText) {
+            const senderVal: 'me' | 'stranger' =
+              payload.replyTo.sender === 'me' ? 'me' : 'stranger';
+            senderReplyTo = {
+              id: replyId,
+              sender: senderVal,
+              text: maskedReplyText,
+            };
+            partnerReplyTo = {
+              id: replyId,
+              sender: senderVal === 'me' ? 'stranger' : 'me',
+              text: maskedReplyText,
+            };
+          }
+        }
 
-      room.counts[socket.id] = (room.counts[socket.id] || 0) + 1;
-      analytics.totalMessages += 1;
-
-      const [u1, u2] = room.users;
-      const partnerId = u1 === socket.id ? u2 : u1;
-
-      socket.emit('chat:message', {
-        ...message,
-        sender: 'me',
-        status: 'sent',
-      });
-
-      const partnerSocket = io.sockets.sockets.get(partnerId);
-      if (partnerSocket && partnerSocket.connected) {
-        message.status = 'delivered';
-        partnerSocket.emit('chat:message', {
-          ...message,
-          sender: 'stranger',
-          status: 'delivered',
-        });
-        socket.emit('message_delivered', {
-          messageId: message.id,
+        const message: ServerMessagePayload = {
+          id: crypto.randomUUID(),
           tempId,
+          senderClientId: room.clientIds[socket.id],
+          text: maskedText,
+          timestamp: Date.now(),
+          status: 'sent',
+          masked: hadMasked,
+          replyTo: senderReplyTo,
+          reactions: {},
+        };
+
+        // Keep only last 20 messages in memory solely for report safety review
+        room.messages.push(message);
+        if (room.messages.length > 20) {
+          room.messages.shift();
+        }
+
+        room.counts[socket.id] = (room.counts[socket.id] || 0) + 1;
+        analytics.totalMessages += 1;
+
+        const [u1, u2] = room.users;
+        const partnerId = u1 === socket.id ? u2 : u1;
+
+        socket.emit('chat:message', {
+          ...message,
+          sender: 'me',
+          status: 'sent',
+          replyTo: senderReplyTo,
         });
-      }
+
+        const partnerSocket = io.sockets.sockets.get(partnerId);
+        if (partnerSocket && partnerSocket.connected) {
+          message.status = 'delivered';
+          partnerSocket.emit('chat:message', {
+            ...message,
+            sender: 'stranger',
+            status: 'delivered',
+            replyTo: partnerReplyTo,
+          });
+          socket.emit('message_delivered', {
+            messageId: message.id,
+            tempId,
+          });
+        }
 
       const myCount = room.counts[socket.id] || 0;
       const partnerCount = room.counts[partnerId] || 0;

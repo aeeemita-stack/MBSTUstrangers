@@ -15,6 +15,7 @@ import type {
   FriendReconnectInvite,
   MatchFoundPayload,
   ReactionEmoji,
+  ReplyContext,
   SavedFriend,
   ServerMessagePayload,
 } from './types/chat';
@@ -191,6 +192,7 @@ export default function App() {
                 text: payload.text,
                 timestamp: payload.timestamp,
                 masked: payload.masked,
+                replyTo: payload.replyTo ?? existing.replyTo,
                 status:
                   existing.status === 'seen' || existing.status === 'delivered'
                     ? existing.status
@@ -210,6 +212,7 @@ export default function App() {
               timestamp: payload.timestamp,
               status: payload.status || (payload.sender === 'me' ? 'sent' : 'delivered'),
               masked: payload.masked,
+              replyTo: payload.replyTo,
               reactions: payload.reactions || {},
             },
           ];
@@ -336,7 +339,7 @@ export default function App() {
     socketRef.current?.emit('queue:leave');
   };
 
-  const handleSendMessage = (text: string) => {
+  const handleSendMessage = (text: string, replyTo?: ReplyContext) => {
     const tempId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -350,11 +353,12 @@ export default function App() {
         text,
         timestamp: Date.now(),
         status: 'sent',
+        replyTo,
         reactions: {},
       },
     ]);
 
-    socketRef.current?.emit('chat:message', { text, tempId });
+    socketRef.current?.emit('chat:message', { text, tempId, replyTo });
   };
 
   const handleTypingChange = (isTyping: boolean) => {
