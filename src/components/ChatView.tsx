@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
+  CheckCheck,
   Flag,
   Home,
   Send,
@@ -102,6 +103,15 @@ export function ChatView({
   const isTypingSentRef = useRef(false);
 
   const quickIcebreakers = useMemo(() => MBSTU_ICEBREAKERS.slice(0, 3), []);
+
+  const lastSeenMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].sender === 'me' && messages[i].status === 'seen') {
+        return messages[i].id;
+      }
+    }
+    return null;
+  }, [messages]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -395,6 +405,40 @@ export function ChatView({
                   </button>
                 ))}
                 <span>{formatTime(msg.timestamp)}</span>
+                {isMe && (
+                  <span
+                    className="inline-flex items-center gap-0.5"
+                    aria-label={
+                      msg.status === 'seen'
+                        ? 'Seen'
+                        : msg.status === 'delivered'
+                          ? 'Delivered'
+                          : 'Sent'
+                    }
+                    title={
+                      msg.status === 'seen'
+                        ? 'Seen'
+                        : msg.status === 'delivered'
+                          ? 'Delivered'
+                          : 'Sent'
+                    }
+                  >
+                    {msg.status === 'seen' ? (
+                      <>
+                        <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" />
+                        {msg.id === lastSeenMessageId && (
+                          <span className="text-sky-600 dark:text-sky-400 font-medium">
+                            Seen
+                          </span>
+                        )}
+                      </>
+                    ) : msg.status === 'delivered' ? (
+                      <CheckCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                    )}
+                  </span>
+                )}
                 {msg.masked && (
                   <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                     <ShieldAlert className="w-3 h-3" />

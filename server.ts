@@ -66,6 +66,18 @@ const socketToFaculty = new Map<string, FacultyTag>();
 const socketSavedTokens = new Map<string, Set<string>>();
 const pendingTokenWaiters = new Map<string, PendingReconnectWaiter>();
 const temporaryReportLogs: ReportRecord[] = [];
+const countedSessions = new Set<string>();
+
+const ADMIN_KEY_WITH_HASH = 'NaimmM.MBSTU#';
+const ADMIN_KEY_NO_HASH = 'NaimmM.MBSTU';
+
+const analytics = {
+  totalVisits: 0,
+  totalMatches: 0,
+  totalMessages: 0,
+  peakOnline: 0,
+  startedAt: Date.now(),
+};
 
 function isValidFaculty(value: unknown): value is FacultyTag {
   return typeof value === 'string' && (FACULTY_TAGS as readonly string[]).includes(value);
@@ -195,6 +207,7 @@ function createRoom(
   activeRooms.set(roomId, room);
   socketToRoom.set(socketA.id, roomId);
   socketToRoom.set(socketB.id, roomId);
+  analytics.totalMatches += 1;
 
   socketA.join(roomId);
   socketB.join(roomId);
@@ -259,9 +272,166 @@ async function bootstrap() {
     });
   });
 
+  app.get('/admin-stats', (req, res) => {
+    const providedKey = typeof req.query.key === 'string' ? req.query.key : '';
+    if (providedKey !== ADMIN_KEY_WITH_HASH && providedKey !== ADMIN_KEY_NO_HASH) {
+      res.status(403).type('text/plain').send('Forbidden');
+      return;
+    }
+
+    const onlineNow = io.engine.clientsCount;
+    if (onlineNow > analytics.peakOnline) {
+      analytics.peakOnline = onlineNow;
+    }
+
+    const statsPayload = {
+      totalVisits: analytics.totalVisits,
+      onlineNow,
+      waitingInQueue: waitingQueue.length,
+      activeChats: activeRooms.size,
+      totalMatches: analytics.totalMatches,
+      totalMessages: analytics.totalMessages,
+      peakOnline: analytics.peakOnline,
+      uptimeSeconds: Math.floor((Date.now() - analytics.startedAt) / 1000),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (req.query.format === 'json') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(statsPayload);
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('html').send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MBSTU Strangers — Live Stats</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b1118;
+      color: #f1f5f9;
+      min-height: 100dvh;
+      padding: 20px 16px;
+    }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    .top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 16px;
+      margin-bottom: 20px;
+      border-bottom: 1px solid #1e293b;
+    }
+    h1 { font-size: 18px; font-weight: 700; color: #2dd4bf; }
+    .meta { font-size: 12px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: #131c26;
+      border: 1px solid #1e293b;
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .label { font-size: 12px; color: #94a3b8; margin-bottom: 8px; }
+    .val {
+      font-size: 28px;
+      font-weight: 700;
+      color: #f8fafc;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.1;
+    }
+    .val.accent { color: #2dd4bf; }
+    .foot {
+      margin-top: 20px;
+      font-size: 12px;
+      color: #64748b;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <h1>MBSTU Strangers · Admin Stats</h1>
+      <div class="meta">Auto-refresh: 5s · <span id="updatedAt">${statsPayload.updatedAt}</span></div>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="label">Online Now</div><div class="val accent" id="onlineNow">${statsPayload.onlineNow}</div></div>
+      <div class="card"><div class="label">Peak Online</div><div class="val" id="peakOnline">${statsPayload.peakOnline}</div></div>
+      <div class="card"><div class="label">Waiting in Queue</div><div class="val" id="waitingInQueue">${statsPayload.waitingInQueue}</div></div>
+      <div class="card"><div class="label">Active Chats</div><div class="val" id="activeChats">${statsPayload.activeChats}</div></div>
+      <div class="card"><div class="label">Total Visits</div><div class="val" id="totalVisits">${statsPayload.totalVisits}</div></div>
+      <div class="card"><div class="label">Total Matches</div><div class="val" id="totalMatches">${statsPayload.totalMatches}</div></div>
+      <div class="card"><div class="label">Total Messages</div><div class="val" id="totalMessages">${statsPayload.totalMessages}</div></div>
+      <div class="card"><div class="label">Uptime (sec)</div><div class="val" id="uptimeSeconds">${statsPayload.uptimeSeconds}</div></div>
+    </div>
+    <div class="foot">
+      <span>In-memory counters only · No private chat data exposed</span>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var keys = ['onlineNow','peakOnline','waitingInQueue','activeChats','totalVisits','totalMatches','totalMessages','uptimeSeconds','updatedAt'];
+      setInterval(function () {
+        fetch('/admin-stats?key=' + encodeURIComponent('NaimmM.MBSTU#') + '&format=json', { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (data) {
+            if (!data) return;
+            keys.forEach(function (k) {
+              var el = document.getElementById(k);
+              if (el && data[k] !== undefined) el.textContent = String(data[k]);
+            });
+          })
+          .catch(function () {});
+      }, 5000);
+    })();
+  </script>
+</body>
+</html>`);
+  });
+
   io.on('connection', (socket) => {
+    const sessionId =
+      typeof socket.handshake.auth?.sessionId === 'string'
+        ? socket.handshake.auth.sessionId.slice(0, 64)
+        : '';
+
+    if (sessionId) {
+      if (!countedSessions.has(sessionId)) {
+        if (countedSessions.size > 50000) {
+          countedSessions.clear();
+        }
+        countedSessions.add(sessionId);
+        analytics.totalVisits += 1;
+      }
+    } else {
+      analytics.totalVisits += 1;
+    }
+
+    if (io.engine.clientsCount > analytics.peakOnline) {
+      analytics.peakOnline = io.engine.clientsCount;
+    }
+
     const broadcastOnlineCount = () => {
-      io.emit('online:count', { count: io.engine.clientsCount });
+      const count = io.engine.clientsCount;
+      if (count > analytics.peakOnline) {
+        analytics.peakOnline = count;
+      }
+      io.emit('online:count', { count });
     };
 
     broadcastOnlineCount();
@@ -348,7 +518,7 @@ async function bootstrap() {
       socket.emit('queue:left');
     });
 
-    socket.on('chat:message', (payload: { text?: string }) => {
+    socket.on('chat:message', (payload: { text?: string; tempId?: string }) => {
       const roomId = socketToRoom.get(socket.id);
       if (!roomId) return;
       const room = activeRooms.get(roomId);
@@ -358,11 +528,18 @@ async function bootstrap() {
       const { maskedText, hadMasked } = maskSensitiveContent(rawText);
       if (!maskedText) return;
 
+      const tempId =
+        typeof payload?.tempId === 'string' && payload.tempId.length > 0
+          ? payload.tempId.slice(0, 64)
+          : undefined;
+
       const message: ServerMessagePayload = {
         id: crypto.randomUUID(),
+        tempId,
         senderClientId: room.clientIds[socket.id],
         text: maskedText,
         timestamp: Date.now(),
+        status: 'sent',
         masked: hadMasked,
         reactions: {},
       };
@@ -374,6 +551,7 @@ async function bootstrap() {
       }
 
       room.counts[socket.id] = (room.counts[socket.id] || 0) + 1;
+      analytics.totalMessages += 1;
 
       const [u1, u2] = room.users;
       const partnerId = u1 === socket.id ? u2 : u1;
@@ -381,13 +559,20 @@ async function bootstrap() {
       socket.emit('chat:message', {
         ...message,
         sender: 'me',
+        status: 'sent',
       });
 
       const partnerSocket = io.sockets.sockets.get(partnerId);
-      if (partnerSocket) {
+      if (partnerSocket && partnerSocket.connected) {
+        message.status = 'delivered';
         partnerSocket.emit('chat:message', {
           ...message,
           sender: 'stranger',
+          status: 'delivered',
+        });
+        socket.emit('message_delivered', {
+          messageId: message.id,
+          tempId,
         });
       }
 
@@ -431,6 +616,39 @@ async function bootstrap() {
       const partnerSocket = io.sockets.sockets.get(partnerId);
       if (partnerSocket) {
         partnerSocket.emit('chat:typing', { isTyping: Boolean(payload?.isTyping) });
+      }
+    });
+
+    socket.on('mark_seen', (payload?: { messageIds?: string[] }) => {
+      const roomId = socketToRoom.get(socket.id);
+      if (!roomId) return;
+      const room = activeRooms.get(roomId);
+      if (!room) return;
+
+      const [u1, u2] = room.users;
+      const partnerId = u1 === socket.id ? u2 : u1;
+      const partnerClientId = room.clientIds[partnerId];
+      const requestedIds = Array.isArray(payload?.messageIds)
+        ? new Set(payload.messageIds.filter((id): id is string => typeof id === 'string'))
+        : null;
+
+      const newlySeenIds: string[] = [];
+      for (const msg of room.messages) {
+        if (
+          msg.senderClientId === partnerClientId &&
+          msg.status !== 'seen' &&
+          (!requestedIds || requestedIds.has(msg.id))
+        ) {
+          msg.status = 'seen';
+          newlySeenIds.push(msg.id);
+        }
+      }
+
+      if (newlySeenIds.length > 0) {
+        const partnerSocket = io.sockets.sockets.get(partnerId);
+        if (partnerSocket) {
+          partnerSocket.emit('messages_seen', { messageIds: newlySeenIds });
+        }
       }
     });
 

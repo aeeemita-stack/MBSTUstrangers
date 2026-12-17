@@ -18,20 +18,25 @@ export const FACULTY_TAGS: readonly FacultyTag[] = [
 export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'] as const;
 export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
 
+export type MessageStatus = 'sent' | 'delivered' | 'seen';
+
 export interface ChatMessage {
   id: string;
   sender: 'me' | 'stranger' | 'system';
   text: string;
   timestamp: number;
+  status?: MessageStatus;
   masked?: boolean;
   reactions: Record<string, ReactionEmoji[]>;
 }
 
 export interface ServerMessagePayload {
   id: string;
+  tempId?: string;
   senderClientId: string;
   text: string;
   timestamp: number;
+  status?: MessageStatus;
   masked: boolean;
   reactions: Record<string, ReactionEmoji[]>;
 }

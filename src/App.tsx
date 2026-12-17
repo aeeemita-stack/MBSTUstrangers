@@ -42,6 +42,13 @@ const INITIAL_FRIEND_GATE: FriendGateState = {
 
 export default function App() {
   const clientId = useMemo(() => getOrCreateClientId(), []);
+  const sessionId = useMemo(
+    () =>
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    []
+  );
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadSoundPreference());
@@ -68,6 +75,11 @@ export default function App() {
   const socketRef = useRef<Socket | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
   const selectedFacultyRef = useRef(selectedFaculty);
+  const phaseRef = useRef<ChatPhase>(phase);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -88,17 +100,19 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    const handleVisibility = () => {
-      if (!document.hidden) {
+    const syncSeenIfVisible = () => {
+      if (document.visibilityState === 'visible') {
         clearTabAlert();
+        if (phaseRef.current === 'chatting') {
+          socketRef.current?.emit('mark_seen', {});
+        }
       }
     };
-    const handleFocus = () => clearTabAlert();
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', syncSeenIfVisible);
+    window.addEventListener('focus', syncSeenIfVisible);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', syncSeenIfVisible);
+      window.removeEventListener('focus', syncSeenIfVisible);
       clearTabAlert();
     };
   }, []);
@@ -106,6 +120,7 @@ export default function App() {
   useEffect(() => {
     const socket = io({
       transports: ['websocket', 'polling'],
+      auth: { sessionId },
     });
     socketRef.current = socket;
 
@@ -165,6 +180,26 @@ export default function App() {
       'chat:message',
       (payload: ServerMessagePayload & { sender: 'me' | 'stranger' }) => {
         setMessages((prev) => {
+          if (payload.sender === 'me' && payload.tempId) {
+            const tempIdx = prev.findIndex((m) => m.id === payload.tempId);
+            if (tempIdx !== -1) {
+              const next = [...prev];
+              const existing = next[tempIdx];
+              next[tempIdx] = {
+                ...existing,
+                id: payload.id,
+                text: payload.text,
+                timestamp: payload.timestamp,
+                masked: payload.masked,
+                status:
+                  existing.status === 'seen' || existing.status === 'delivered'
+                    ? existing.status
+                    : payload.status || 'sent',
+              };
+              return next;
+            }
+          }
+
           if (prev.some((m) => m.id === payload.id)) return prev;
           return [
             ...prev,
@@ -173,6 +208,7 @@ export default function App() {
               sender: payload.sender,
               text: payload.text,
               timestamp: payload.timestamp,
+              status: payload.status || (payload.sender === 'me' ? 'sent' : 'delivered'),
               masked: payload.masked,
               reactions: payload.reactions || {},
             },
@@ -185,9 +221,39 @@ export default function App() {
             playMessageSound('message');
           }
           triggerTabAlert('New message');
+          if (document.visibilityState === 'visible') {
+            socket.emit('mark_seen', { messageIds: [payload.id] });
+          }
         }
       }
     );
+
+    socket.on(
+      'message_delivered',
+      (payload: { messageId?: string; tempId?: string }) => {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (
+              m.sender === 'me' &&
+              (m.id === payload.messageId || (payload.tempId && m.id === payload.tempId))
+            ) {
+              return m.status === 'seen' ? m : { ...m, status: 'delivered' };
+            }
+            return m;
+          })
+        );
+      }
+    );
+
+    socket.on('messages_seen', (payload: { messageIds?: string[] }) => {
+      if (!Array.isArray(payload?.messageIds) || payload.messageIds.length === 0) return;
+      const seenSet = new Set(payload.messageIds);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.sender === 'me' && seenSet.has(m.id) ? { ...m, status: 'seen' } : m
+        )
+      );
+    });
 
     socket.on('chat:typing', (payload: { isTyping: boolean }) => {
       setPartnerTyping(Boolean(payload?.isTyping));
@@ -240,7 +306,7 @@ export default function App() {
     return () => {
       socket.disconnect();
     };
-  }, [clientId]);
+  }, [clientId, sessionId]);
 
   const syncSavedTokensToServer = useCallback((friends: SavedFriend[]) => {
     socketRef.current?.emit('friends:register', {
@@ -271,7 +337,24 @@ export default function App() {
   };
 
   const handleSendMessage = (text: string) => {
-    socketRef.current?.emit('chat:message', { text });
+    const tempId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: tempId,
+        sender: 'me',
+        text,
+        timestamp: Date.now(),
+        status: 'sent',
+        reactions: {},
+      },
+    ]);
+
+    socketRef.current?.emit('chat:message', { text, tempId });
   };
 
   const handleTypingChange = (isTyping: boolean) => {
