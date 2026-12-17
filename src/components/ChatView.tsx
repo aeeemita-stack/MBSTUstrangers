@@ -601,7 +601,6 @@ export function ChatView({
           </div>
 
           <div className="png-export-footer">
-            <span>Anonymous MBSTU Campus Chat</span>
             <span className="png-export-watermark">MBSTU Strangers</span>
           </div>
         </div>

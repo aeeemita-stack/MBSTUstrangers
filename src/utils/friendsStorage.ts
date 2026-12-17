@@ -183,8 +183,8 @@ const EXPORT_HEX_CSS = `
     border-top: 1px solid #e2e8f0;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    font-size: 11px;
+    justify-content: center;
+    font-size: 12px;
     color: #64748b;
   }
   .png-export-shell.is-dark .png-export-footer { border-top-color: #1e293b; color: #94a3b8; }
