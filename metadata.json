@@ -1,0 +1,6 @@
+{
+  "name": "MBSTU Strangers",
+  "description": "Anonymous 1-on-1 text-only stranger chat for Mawlana Bhashani Science and Technology University (MBSTU) students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

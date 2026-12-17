@@ -1,0 +1,187 @@
+import { ArrowRight, Lock, MessageSquare, ShieldCheck, UserCheck } from 'lucide-react';
+import type { SavedFriend } from '../types/chat';
+
+interface LandingViewProps {
+  onlineCount: number;
+  isConnected: boolean;
+  savedFriends: SavedFriend[];
+  onlineFriendTokens: Set<string>;
+  onStartChat: () => void;
+  onReconnectFriend: (friend: SavedFriend) => void;
+  onOpenFriendsDrawer: () => void;
+}
+
+export function LandingView({
+  onlineCount,
+  isConnected,
+  savedFriends,
+  onlineFriendTokens,
+  onStartChat,
+  onReconnectFriend,
+  onOpenFriendsDrawer,
+}: LandingViewProps) {
+  return (
+    <main className="flex-1 px-4 sm:px-6 py-6 sm:py-10">
+      <div className="max-w-5xl mx-auto">
+        {/* Centered MBSTU Crest */}
+        <div className="flex flex-col items-center justify-center mb-6 sm:mb-8">
+          <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-white border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden flex items-center justify-center">
+            <img
+              src="/assets/aistudio/Logo_cd53652b.png"
+              alt="Mawlana Bhashani Science and Technology University (MBSTU) Logo"
+              className="w-full h-full object-contain scale-[1.85]"
+              referrerPolicy="no-referrer"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+          {/* Primary Matching Card */}
+        <section className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131c26] p-6 sm:p-8 flex flex-col justify-between shadow-sm">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-4">
+              <span className="inline-flex items-center gap-1.5 font-medium text-teal-700 dark:text-teal-400">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isConnected ? 'bg-teal-600 dark:bg-teal-400' : 'bg-slate-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-mono-num">{onlineCount}</span>
+                <span>Students Online</span>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>No Login</span>
+              <span aria-hidden="true">·</span>
+              <span>Text Only</span>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 text-balance leading-tight">
+              Anonymous 1-on-1 campus chat for MBSTU students.
+            </h1>
+
+            <p className="mt-3 text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+              মাভাবিপ্রবির শিক্ষার্থীদের জন্য সম্পূর্ণ পরিচয়হীন আড্ডার জায়গা। কোনো অ্যাকাউন্ট ছাড়াই
+              সরাসরি চ্যাট শুরু করুন—চ্যাট শেষ হলে সবকিছু মেমোরি থেকে মুছে যায়।
+            </p>
+          </div>
+
+          <div className="mt-8 pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Phone numbers, emails, links, and abusive words are automatically masked.
+            </p>
+            <button
+              type="button"
+              onClick={onStartChat}
+              disabled={!isConnected}
+              className="min-h-[48px] px-6 py-3 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            >
+              <span>{isConnected ? 'Start Chat' : 'Connecting...'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </section>
+
+        {/* Secondary Column: Reconnect Friends + Safety Highlights */}
+        <aside className="lg:col-span-5 flex flex-col gap-6">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131c26] p-6 shadow-sm">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Saved Friends (Browser Only)
+              </h2>
+              {savedFriends.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenFriendsDrawer}
+                  className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
+                >
+                  Manage all ({savedFriends.length})
+                </button>
+              )}
+            </div>
+
+            {savedFriends.length === 0 ? (
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                Once both you and a stranger send at least <strong className="font-semibold text-slate-700 dark:text-slate-200">10 messages</strong>,
+                an Add Friend button unlocks to save a private reconnection token in your browser.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                {savedFriends.slice(0, 3).map((friend) => {
+                  const isOnline = onlineFriendTokens.has(friend.token);
+                  return (
+                    <li
+                      key={friend.token}
+                      className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {friend.alias}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          <span>{friend.faculty}</span>
+                          <span aria-hidden="true"> · </span>
+                          <span
+                            className={
+                              isOnline
+                                ? 'text-teal-700 dark:text-teal-400 font-medium'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }
+                          >
+                            {isOnline ? 'Online now' : 'Offline'}
+                          </span>
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onReconnectFriend(friend)}
+                        disabled={!isConnected}
+                        className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                      >
+                        Reconnect
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131c26] p-6 shadow-sm flex-1">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-4">
+              Built for Safe Campus Conversations
+            </h2>
+            <ul className="space-y-3.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+              <li className="flex items-start gap-3">
+                <Lock className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                <span>
+                  Ephemeral memory: no accounts, no chat history database, cleared immediately on skip or exit.
+                </span>
+              </li>
+              <li className="flex items-start gap-3">
+                <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                <span>
+                  Server-side privacy mask blocks phone numbers (01X / ০১৭), emails, links, and abusive words.
+                </span>
+              </li>
+              <li className="flex items-start gap-3">
+                <UserCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                <span>
+                  10-message friend gate, emoji reactions, and 1-click PNG chat memory export.
+                </span>
+              </li>
+              <li className="flex items-start gap-3">
+                <MessageSquare className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                <span>
+                  Full Bangla and English typing support across mobile and desktop browsers.
+                </span>
+              </li>
+            </ul>
+          </div>
+        </aside>
+        </div>
+      </div>
+    </main>
+  );
+}

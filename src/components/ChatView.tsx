@@ -1,0 +1,611 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  Flag,
+  Home,
+  Send,
+  ShieldAlert,
+  SkipForward,
+  SmilePlus,
+  UserPlus,
+} from 'lucide-react';
+import { MBSTU_ICEBREAKERS } from '../data/icebreakers';
+import {
+  REACTION_EMOJIS,
+  type ChatMessage,
+  type ChatPhase,
+  type EndReason,
+  type FacultyTag,
+  type FriendGateState,
+  type ReactionEmoji,
+} from '../types/chat';
+import { exportChatSnapshotAsPng } from '../utils/friendsStorage';
+
+interface ChatViewProps {
+  phase: Extract<ChatPhase, 'chatting' | 'ended'>;
+  theme: 'light' | 'dark';
+  clientId: string;
+  partnerFaculty: FacultyTag;
+  isFriendReconnect: boolean;
+  messages: ChatMessage[];
+  partnerTyping: boolean;
+  endReason: EndReason | null;
+  friendGate: FriendGateState;
+  onSendMessage: (text: string) => void;
+  onTypingChange: (isTyping: boolean) => void;
+  onToggleReaction: (messageId: string, emoji: ReactionEmoji) => void;
+  onSaveFriend: (alias: string) => void;
+  onSkipOrNext: () => void;
+  onReport: () => void;
+  onBackHome: () => void;
+}
+
+function formatTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function describeEndReason(reason: EndReason | null): string {
+  switch (reason) {
+    case 'partner_skipped':
+      return 'Stranger skipped to another chat.';
+    case 'partner_left':
+      return 'Stranger disconnected.';
+    case 'self_skipped':
+      return 'You ended this conversation.';
+    case 'reported_by_self':
+      return 'Reported & disconnected. The last 20 messages were temporarily logged for review.';
+    case 'reported_by_partner':
+      return 'Chat ended by safety report.';
+    case 'disconnected':
+      return 'Connection closed.';
+    default:
+      return 'Chat ended.';
+  }
+}
+
+export function ChatView({
+  phase,
+  theme,
+  clientId,
+  partnerFaculty,
+  isFriendReconnect,
+  messages,
+  partnerTyping,
+  endReason,
+  friendGate,
+  onSendMessage,
+  onTypingChange,
+  onToggleReaction,
+  onSaveFriend,
+  onSkipOrNext,
+  onReport,
+  onBackHome,
+}: ChatViewProps) {
+  const [draft, setDraft] = useState('');
+  const [openPickerId, setOpenPickerId] = useState<string | null>(null);
+  const [showAddFriendModal, setShowAddFriendModal] = useState(false);
+  const [friendAlias, setFriendAlias] = useState('');
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  const listEndRef = useRef<HTMLDivElement | null>(null);
+  const exportRef = useRef<HTMLDivElement | null>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTypingSentRef = useRef(false);
+
+  const quickIcebreakers = useMemo(() => MBSTU_ICEBREAKERS.slice(0, 3), []);
+
+  useEffect(() => {
+    listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, partnerTyping, phase]);
+
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    };
+  }, []);
+
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    if (phase !== 'chatting') return;
+
+    if (val.trim().length > 0 && !isTypingSentRef.current) {
+      isTypingSentRef.current = true;
+      onTypingChange(true);
+    }
+
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+    }
+
+    if (val.trim().length === 0) {
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onTypingChange(false);
+      }
+      return;
+    }
+
+    typingTimeoutRef.current = setTimeout(() => {
+      if (isTypingSentRef.current) {
+        isTypingSentRef.current = false;
+        onTypingChange(false);
+      }
+    }, 1500);
+  };
+
+  const handleSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (phase !== 'chatting') return;
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+
+    onSendMessage(trimmed);
+    setDraft('');
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    if (isTypingSentRef.current) {
+      isTypingSentRef.current = false;
+      onTypingChange(false);
+    }
+  };
+
+  const handleExportPng = async () => {
+    if (!exportRef.current || messages.length === 0 || isExporting) return;
+    setIsExporting(true);
+    setExportNotice(null);
+    try {
+      await exportChatSnapshotAsPng(exportRef.current, theme === 'dark');
+      setExportNotice('Saved PNG');
+      setTimeout(() => setExportNotice(null), 2200);
+    } catch {
+      setExportNotice('Export failed');
+      setTimeout(() => setExportNotice(null), 2200);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const openFriendDialog = () => {
+    setFriendAlias(
+      partnerFaculty !== 'Any' ? `MBSTU ${partnerFaculty} Friend` : 'MBSTU Friend'
+    );
+    setShowAddFriendModal(true);
+  };
+
+  const confirmSaveFriend = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveFriend(friendAlias.trim() || 'MBSTU Friend');
+    setShowAddFriendModal(false);
+  };
+
+  return (
+    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto min-h-0 bg-white dark:bg-[#0f1722] sm:border-x border-slate-200 dark:border-slate-800">
+      {/* Compact Chat Action & Friend Gate Bar */}
+      <div className="px-3 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#131c26]/95 flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            {isFriendReconnect ? 'Saved Friend' : `Stranger · ${partnerFaculty}`}
+          </span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+            ·
+          </span>
+
+          {friendGate.unlocked ? (
+            friendGate.iSaved ? (
+              <span className="inline-flex items-center gap-1 font-medium text-teal-700 dark:text-teal-400">
+                <Check className="w-3.5 h-3.5" />
+                <span>Friend saved</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={openFriendDialog}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Add Friend</span>
+              </button>
+            )
+          ) : (
+            <span
+              className="text-slate-500 dark:text-slate-400 font-mono-num"
+              title="Send at least 10 messages each to unlock Add Friend"
+            >
+              Gate: {Math.min(friendGate.myCount, 10)}/10 &amp;{' '}
+              {Math.min(friendGate.partnerCount, 10)}/10
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportPng}
+            disabled={messages.length === 0 || isExporting}
+            className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            title="Save chat as PNG image"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {exportNotice ? exportNotice : isExporting ? 'Saving...' : 'Save PNG'}
+            </span>
+          </button>
+
+          {phase === 'chatting' && (
+            <button
+              type="button"
+              onClick={onReport}
+              className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-xs font-medium text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              title="Report user, disconnect, and log last 20 messages"
+            >
+              <Flag className="w-3.5 h-3.5" />
+              <span>Report</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onSkipOrNext}
+            className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <SkipForward className="w-3.5 h-3.5" />
+            <span>{phase === 'chatting' ? 'Next / Skip' : 'Find Next'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Message Feed */}
+      <div
+        className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3"
+        onClick={() => {
+          if (openPickerId) setOpenPickerId(null);
+        }}
+      >
+        <div className="text-center py-2">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isFriendReconnect
+              ? 'Reconnected with your saved MBSTU friend. Messages stay ephemeral.'
+              : 'Connected with a random MBSTU student. Say hi in English or বাংলা!'}
+          </p>
+        </div>
+
+        {messages.length === 0 && phase === 'chatting' && (
+          <div className="max-w-md mx-auto pt-3 pb-2">
+            <p className="text-xs font-medium text-center text-slate-500 dark:text-slate-400 mb-2.5">
+              Tap a campus icebreaker to start:
+            </p>
+            <div className="flex flex-col gap-2">
+              {quickIcebreakers.map((item) => (
+                <button
+                  key={item.en}
+                  type="button"
+                  onClick={() => onSendMessage(item.en)}
+                  className="text-left px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 hover:border-teal-600 dark:hover:border-teal-500 text-xs sm:text-sm text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  {item.en}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {messages.map((msg) => {
+          const isMe = msg.sender === 'me';
+          const reactionEntries = Object.entries(msg.reactions || {});
+          const reactionCounts = new Map<ReactionEmoji, { count: number; mine: boolean }>();
+
+          for (const [reactorId, emojis] of reactionEntries) {
+            for (const emoji of emojis) {
+              const prev = reactionCounts.get(emoji) || { count: 0, mine: false };
+              reactionCounts.set(emoji, {
+                count: prev.count + 1,
+                mine: prev.mine || reactorId === clientId,
+              });
+            }
+          }
+
+          return (
+            <div
+              key={msg.id}
+              className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
+            >
+              <div
+                className={`group flex items-end gap-1.5 max-w-[85%] sm:max-w-[75%] ${
+                  isMe ? 'flex-row-reverse' : 'flex-row'
+                }`}
+              >
+                <div
+                  className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words whitespace-pre-wrap ${
+                    isMe
+                      ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 rounded-br-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs'
+                  }`}
+                >
+                  {msg.text}
+                </div>
+
+                {phase === 'chatting' && (
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenPickerId((prev) => (prev === msg.id ? null : msg.id));
+                      }}
+                      className="min-h-[36px] min-w-[36px] rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                      aria-label="React to message"
+                    >
+                      <SmilePlus className="w-4 h-4" />
+                    </button>
+
+                    {openPickerId === msg.id && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`absolute bottom-10 z-20 flex items-center gap-0.5 p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg ${
+                          isMe ? 'right-0' : 'left-0'
+                        }`}
+                      >
+                        {REACTION_EMOJIS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() => {
+                              onToggleReaction(msg.id, emoji);
+                              setOpenPickerId(null);
+                            }}
+                            className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-base flex items-center justify-center transition-transform active:scale-95"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Reaction Pills & Timestamp/Filter metadata */}
+              <div
+                className={`mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500 ${
+                  isMe ? 'justify-end' : 'justify-start'
+                }`}
+              >
+                {Array.from(reactionCounts.entries()).map(([emoji, info]) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    disabled={phase !== 'chatting'}
+                    onClick={() => onToggleReaction(msg.id, emoji)}
+                    className={`px-1.5 py-0.5 rounded-md border text-xs inline-flex items-center gap-1 transition-colors ${
+                      info.mine
+                        ? 'border-teal-600/50 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <span>{emoji}</span>
+                    {info.count > 1 && <span className="font-mono-num">{info.count}</span>}
+                  </button>
+                ))}
+                <span>{formatTime(msg.timestamp)}</span>
+                {msg.masked && (
+                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                    <ShieldAlert className="w-3 h-3" />
+                    <span>Privacy masked</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {friendGate.partnerSaved && !friendGate.iSaved && phase === 'chatting' && (
+          <div className="text-center py-1">
+            <button
+              type="button"
+              onClick={openFriendDialog}
+              className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline"
+            >
+              Stranger saved your friend token — click Add Friend to save theirs locally too.
+            </button>
+          </div>
+        )}
+
+        {partnerTyping && phase === 'chatting' && (
+          <div className="flex items-start">
+            <div className="px-3.5 py-2 rounded-2xl rounded-bl-xs bg-slate-100 dark:bg-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              Stranger is typing...
+            </div>
+          </div>
+        )}
+
+        <div ref={listEndRef} />
+      </div>
+
+      {/* Ended Banner OR Message Composer */}
+      {phase === 'ended' ? (
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131c26] space-y-3">
+          <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 text-center">
+            {describeEndReason(endReason)}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={onSkipOrNext}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+            >
+              <SkipForward className="w-4 h-4" />
+              <span>Find Next Stranger</span>
+            </button>
+
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportPng}
+                disabled={isExporting}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{exportNotice || 'Save Chat PNG'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
+            >
+              <Home className="w-4 h-4" />
+              <span>Home</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form
+          onSubmit={handleSubmit}
+          className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1722] flex items-end gap-2"
+        >
+          <textarea
+            value={draft}
+            onChange={(e) => handleDraftChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
+            placeholder="Message in English or বাংলা..."
+            rows={1}
+            maxLength={1000}
+            className="flex-1 min-h-[44px] max-h-28 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
+          />
+          <button
+            type="submit"
+            disabled={!draft.trim()}
+            className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
+            aria-label="Send message"
+          >
+            <Send className="w-4 h-4" />
+            <span className="hidden sm:inline">Send</span>
+          </button>
+        </form>
+      )}
+
+      {/* Add Friend Modal (10-Message Friend Gate) */}
+      {showAddFriendModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save friend reconnection token"
+        >
+          <form
+            onSubmit={confirmSaveFriend}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131c26] p-6 shadow-xl space-y-4"
+          >
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Save Friend Locally
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                You both passed 10 messages! Give this friend a nickname to store their
+                reconnection token in your browser.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                Nickname
+              </label>
+              <input
+                type="text"
+                value={friendAlias}
+                onChange={(e) => setFriendAlias(e.target.value)}
+                maxLength={40}
+                autoFocus
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddFriendModal(false)}
+                className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold"
+              >
+                Save Token
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Off-screen PNG Snapshot Container (styled purely with hex CSS for html2canvas) */}
+      <div
+        aria-hidden="true"
+        className="fixed -left-[9999px] top-0 pointer-events-none select-none"
+      >
+        <div
+          ref={exportRef}
+          className={`png-export-shell ${theme === 'dark' ? 'is-dark' : ''}`}
+        >
+          <div className="png-export-header">
+            <div className="png-export-brand">MBSTU Strangers</div>
+            <div className="png-export-meta">
+              {partnerFaculty} · {new Date().toLocaleDateString()}
+            </div>
+          </div>
+
+          <div className="png-export-messages">
+            {messages.map((msg) => {
+              const isMe = msg.sender === 'me';
+              const emojis = Array.from(
+                new Set(Object.values(msg.reactions || {}).flat())
+              );
+              return (
+                <div
+                  key={`exp-${msg.id}`}
+                  className={`png-export-row ${isMe ? 'is-me' : 'is-stranger'}`}
+                >
+                  <div
+                    className={`png-export-bubble ${isMe ? 'is-me' : 'is-stranger'}`}
+                  >
+                    {msg.text}
+                  </div>
+                  {emojis.length > 0 && (
+                    <div className="png-export-reactions">
+                      {emojis.map((em) => (
+                        <span key={em}>{em}</span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="png-export-time">
+                    {isMe ? 'You' : 'Stranger'} · {formatTime(msg.timestamp)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="png-export-footer">
+            <span>Anonymous MBSTU Campus Chat</span>
+            <span className="png-export-watermark">MBSTU Strangers</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

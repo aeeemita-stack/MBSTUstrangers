@@ -1,0 +1,75 @@
+export type FacultyTag =
+  | 'Any'
+  | 'Engineering'
+  | 'Life Science'
+  | 'Science'
+  | 'Business'
+  | 'General';
+
+export const FACULTY_TAGS: readonly FacultyTag[] = [
+  'Any',
+  'Engineering',
+  'Life Science',
+  'Science',
+  'Business',
+  'General',
+] as const;
+
+export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🔥'] as const;
+export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+
+export interface ChatMessage {
+  id: string;
+  sender: 'me' | 'stranger' | 'system';
+  text: string;
+  timestamp: number;
+  masked?: boolean;
+  reactions: Record<string, ReactionEmoji[]>;
+}
+
+export interface ServerMessagePayload {
+  id: string;
+  senderClientId: string;
+  text: string;
+  timestamp: number;
+  masked: boolean;
+  reactions: Record<string, ReactionEmoji[]>;
+}
+
+export interface FriendGateState {
+  myCount: number;
+  partnerCount: number;
+  unlocked: boolean;
+  pairToken: string | null;
+  partnerSaved: boolean;
+  iSaved: boolean;
+}
+
+export interface SavedFriend {
+  token: string;
+  alias: string;
+  faculty: FacultyTag;
+  addedAt: number;
+}
+
+export interface MatchFoundPayload {
+  roomId: string;
+  partnerFaculty: FacultyTag;
+  isFriendReconnect?: boolean;
+}
+
+export interface FriendReconnectInvite {
+  token: string;
+  fromSocketId: string;
+  faculty: FacultyTag;
+}
+
+export type ChatPhase = 'landing' | 'waiting' | 'chatting' | 'ended';
+
+export type EndReason =
+  | 'partner_left'
+  | 'partner_skipped'
+  | 'self_skipped'
+  | 'reported_by_self'
+  | 'reported_by_partner'
+  | 'disconnected';

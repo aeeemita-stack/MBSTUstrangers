@@ -1,0 +1,682 @@
+import 'dotenv/config';
+import express from 'express';
+import { createServer } from 'node:http';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Server, type Socket } from 'socket.io';
+import { createServer as createViteServer } from 'vite';
+import { maskSensitiveContent } from './server/filters.ts';
+import {
+  FACULTY_TAGS,
+  REACTION_EMOJIS,
+  type EndReason,
+  type FacultyTag,
+  type ReactionEmoji,
+  type ServerMessagePayload,
+} from './src/types/chat.ts';
+
+interface WaitingEntry {
+  socketId: string;
+  clientId: string;
+  faculty: FacultyTag;
+  joinedAt: number;
+}
+
+interface RoomState {
+  id: string;
+  users: [string, string];
+  clientIds: Record<string, string>;
+  faculties: Record<string, FacultyTag>;
+  counts: Record<string, number>;
+  messages: ServerMessagePayload[];
+  pairToken: string | null;
+  savedBy: Set<string>;
+  createdAt: number;
+}
+
+interface ReportRecord {
+  id: string;
+  reportedAt: number;
+  reporterFaculty: FacultyTag;
+  partnerFaculty: FacultyTag;
+  messages: ServerMessagePayload[];
+}
+
+interface PendingReconnectWaiter {
+  token: string;
+  socketId: string;
+  clientId: string;
+  faculty: FacultyTag;
+  createdAt: number;
+}
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const REPORT_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_REPORT_LOGS = 100;
+
+const waitingQueue: WaitingEntry[] = [];
+const activeRooms = new Map<string, RoomState>();
+const socketToRoom = new Map<string, string>();
+const socketToClientId = new Map<string, string>();
+const socketToFaculty = new Map<string, FacultyTag>();
+const socketSavedTokens = new Map<string, Set<string>>();
+const pendingTokenWaiters = new Map<string, PendingReconnectWaiter>();
+const temporaryReportLogs: ReportRecord[] = [];
+
+function isValidFaculty(value: unknown): value is FacultyTag {
+  return typeof value === 'string' && (FACULTY_TAGS as readonly string[]).includes(value);
+}
+
+function isValidReaction(value: unknown): value is ReactionEmoji {
+  return typeof value === 'string' && (REACTION_EMOJIS as readonly string[]).includes(value);
+}
+
+function pruneExpiredReports() {
+  const cutoff = Date.now() - REPORT_RETENTION_MS;
+  while (temporaryReportLogs.length > 0 && temporaryReportLogs[0].reportedAt < cutoff) {
+    temporaryReportLogs.shift();
+  }
+  while (temporaryReportLogs.length > MAX_REPORT_LOGS) {
+    temporaryReportLogs.shift();
+  }
+}
+
+function removeFromQueue(socketId: string) {
+  const idx = waitingQueue.findIndex((entry) => entry.socketId === socketId);
+  if (idx !== -1) {
+    waitingQueue.splice(idx, 1);
+  }
+}
+
+function clearPendingTokenWaitersForSocket(socketId: string) {
+  for (const [token, waiter] of pendingTokenWaiters.entries()) {
+    if (waiter.socketId === socketId) {
+      pendingTokenWaiters.delete(token);
+    }
+  }
+}
+
+function getOnlineFriendsForSocket(socketId: string): string[] {
+  const tokens = socketSavedTokens.get(socketId);
+  if (!tokens || tokens.size === 0) return [];
+  const onlineTokens: string[] = [];
+
+  for (const token of tokens) {
+    for (const [otherId, otherTokens] of socketSavedTokens.entries()) {
+      if (otherId !== socketId && otherTokens.has(token)) {
+        onlineTokens.push(token);
+        break;
+      }
+    }
+  }
+  return onlineTokens;
+}
+
+function broadcastFriendPresence(io: Server) {
+  for (const [socketId] of socketSavedTokens.entries()) {
+    const socket = io.sockets.sockets.get(socketId);
+    if (socket) {
+      socket.emit('friends:online_tokens', {
+        tokens: getOnlineFriendsForSocket(socketId),
+      });
+    }
+  }
+}
+
+function destroyRoom(
+  io: Server,
+  roomId: string,
+  triggerSocketId: string,
+  reasonForTrigger: EndReason,
+  reasonForPartner: EndReason
+) {
+  const room = activeRooms.get(roomId);
+  if (!room) return;
+
+  const [u1, u2] = room.users;
+  const partnerId = u1 === triggerSocketId ? u2 : u1;
+
+  socketToRoom.delete(u1);
+  socketToRoom.delete(u2);
+  activeRooms.delete(roomId);
+
+  const triggerSocket = io.sockets.sockets.get(triggerSocketId);
+  const partnerSocket = io.sockets.sockets.get(partnerId);
+
+  if (triggerSocket) {
+    triggerSocket.leave(roomId);
+    triggerSocket.emit('chat:ended', { reason: reasonForTrigger });
+  }
+  if (partnerSocket) {
+    partnerSocket.leave(roomId);
+    partnerSocket.emit('chat:ended', { reason: reasonForPartner });
+  }
+
+  // Room messages & metadata are completely cleared from memory
+  room.messages.length = 0;
+}
+
+function createRoom(
+  io: Server,
+  socketA: Socket,
+  clientA: string,
+  facultyA: FacultyTag,
+  socketB: Socket,
+  clientB: string,
+  facultyB: FacultyTag,
+  isFriendReconnect = false
+) {
+  const roomId = crypto.randomUUID();
+  const room: RoomState = {
+    id: roomId,
+    users: [socketA.id, socketB.id],
+    clientIds: {
+      [socketA.id]: clientA,
+      [socketB.id]: clientB,
+    },
+    faculties: {
+      [socketA.id]: facultyA,
+      [socketB.id]: facultyB,
+    },
+    counts: {
+      [socketA.id]: 0,
+      [socketB.id]: 0,
+    },
+    messages: [],
+    pairToken: null,
+    savedBy: new Set<string>(),
+    createdAt: Date.now(),
+  };
+
+  activeRooms.set(roomId, room);
+  socketToRoom.set(socketA.id, roomId);
+  socketToRoom.set(socketB.id, roomId);
+
+  socketA.join(roomId);
+  socketB.join(roomId);
+
+  socketA.emit('match:found', {
+    roomId,
+    partnerFaculty: facultyB,
+    isFriendReconnect,
+  });
+
+  socketB.emit('match:found', {
+    roomId,
+    partnerFaculty: facultyA,
+    isFriendReconnect,
+  });
+}
+
+function findCompatibleMatchIndex(
+  seekerSocketId: string,
+  seekerClientId: string,
+  seekerFaculty: FacultyTag
+): number {
+  if (seekerFaculty === 'Any') {
+    return waitingQueue.findIndex(
+      (entry) => entry.socketId !== seekerSocketId && entry.clientId !== seekerClientId
+    );
+  }
+
+  // Exact faculty match first
+  const exactIdx = waitingQueue.findIndex(
+    (entry) =>
+      entry.socketId !== seekerSocketId &&
+      entry.clientId !== seekerClientId &&
+      entry.faculty === seekerFaculty
+  );
+  if (exactIdx !== -1) return exactIdx;
+
+  // Otherwise match someone waiting with 'Any'
+  return waitingQueue.findIndex(
+    (entry) =>
+      entry.socketId !== seekerSocketId &&
+      entry.clientId !== seekerClientId &&
+      entry.faculty === 'Any'
+  );
+}
+
+async function bootstrap() {
+  const app = express();
+  const httpServer = createServer(app);
+  const io = new Server(httpServer, {
+    cors: {
+      origin: '*',
+    },
+    pingInterval: 20000,
+    pingTimeout: 15000,
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      online: io.engine.clientsCount,
+    });
+  });
+
+  io.on('connection', (socket) => {
+    const broadcastOnlineCount = () => {
+      io.emit('online:count', { count: io.engine.clientsCount });
+    };
+
+    broadcastOnlineCount();
+
+    socket.on('client:hello', (payload: { clientId?: string; savedTokens?: string[] }) => {
+      const clientId =
+        typeof payload?.clientId === 'string' && payload.clientId.length >= 6
+          ? payload.clientId.slice(0, 64)
+          : socket.id;
+      socketToClientId.set(socket.id, clientId);
+
+      if (Array.isArray(payload?.savedTokens)) {
+        const cleanSet = new Set(
+          payload.savedTokens
+            .filter((t): t is string => typeof t === 'string' && t.length >= 8 && t.length <= 128)
+            .slice(0, 50)
+        );
+        socketSavedTokens.set(socket.id, cleanSet);
+        broadcastFriendPresence(io);
+      }
+      socket.emit('online:count', { count: io.engine.clientsCount });
+    });
+
+    socket.on('friends:register', (payload: { savedTokens?: string[] }) => {
+      if (Array.isArray(payload?.savedTokens)) {
+        const cleanSet = new Set(
+          payload.savedTokens
+            .filter((t): t is string => typeof t === 'string' && t.length >= 8 && t.length <= 128)
+            .slice(0, 50)
+        );
+        socketSavedTokens.set(socket.id, cleanSet);
+        broadcastFriendPresence(io);
+      }
+    });
+
+    socket.on('queue:join', (payload: { faculty?: FacultyTag; clientId?: string }) => {
+      const faculty: FacultyTag = isValidFaculty(payload?.faculty) ? payload.faculty : 'Any';
+      const clientId =
+        typeof payload?.clientId === 'string' && payload.clientId.length >= 6
+          ? payload.clientId.slice(0, 64)
+          : socketToClientId.get(socket.id) || socket.id;
+
+      socketToClientId.set(socket.id, clientId);
+      socketToFaculty.set(socket.id, faculty);
+
+      // Clean up any prior room or queue entry
+      const existingRoomId = socketToRoom.get(socket.id);
+      if (existingRoomId) {
+        destroyRoom(io, existingRoomId, socket.id, 'self_skipped', 'partner_skipped');
+      }
+      removeFromQueue(socket.id);
+      clearPendingTokenWaitersForSocket(socket.id);
+
+      const matchIdx = findCompatibleMatchIndex(socket.id, clientId, faculty);
+      if (matchIdx !== -1) {
+        const [partnerEntry] = waitingQueue.splice(matchIdx, 1);
+        const partnerSocket = io.sockets.sockets.get(partnerEntry.socketId);
+        if (partnerSocket && partnerSocket.connected) {
+          createRoom(
+            io,
+            socket,
+            clientId,
+            faculty,
+            partnerSocket,
+            partnerEntry.clientId,
+            partnerEntry.faculty
+          );
+          return;
+        }
+      }
+
+      waitingQueue.push({
+        socketId: socket.id,
+        clientId,
+        faculty,
+        joinedAt: Date.now(),
+      });
+      socket.emit('queue:waiting', { faculty });
+    });
+
+    socket.on('queue:leave', () => {
+      removeFromQueue(socket.id);
+      clearPendingTokenWaitersForSocket(socket.id);
+      socket.emit('queue:left');
+    });
+
+    socket.on('chat:message', (payload: { text?: string }) => {
+      const roomId = socketToRoom.get(socket.id);
+      if (!roomId) return;
+      const room = activeRooms.get(roomId);
+      if (!room) return;
+
+      const rawText = typeof payload?.text === 'string' ? payload.text : '';
+      const { maskedText, hadMasked } = maskSensitiveContent(rawText);
+      if (!maskedText) return;
+
+      const message: ServerMessagePayload = {
+        id: crypto.randomUUID(),
+        senderClientId: room.clientIds[socket.id],
+        text: maskedText,
+        timestamp: Date.now(),
+        masked: hadMasked,
+        reactions: {},
+      };
+
+      // Keep only last 20 messages in memory solely for report safety review
+      room.messages.push(message);
+      if (room.messages.length > 20) {
+        room.messages.shift();
+      }
+
+      room.counts[socket.id] = (room.counts[socket.id] || 0) + 1;
+
+      const [u1, u2] = room.users;
+      const partnerId = u1 === socket.id ? u2 : u1;
+
+      socket.emit('chat:message', {
+        ...message,
+        sender: 'me',
+      });
+
+      const partnerSocket = io.sockets.sockets.get(partnerId);
+      if (partnerSocket) {
+        partnerSocket.emit('chat:message', {
+          ...message,
+          sender: 'stranger',
+        });
+      }
+
+      const myCount = room.counts[socket.id] || 0;
+      const partnerCount = room.counts[partnerId] || 0;
+      const unlocked = myCount >= 10 && partnerCount >= 10;
+
+      if (unlocked && !room.pairToken) {
+        room.pairToken = crypto.randomBytes(16).toString('hex');
+      }
+
+      socket.emit('friend:gate_update', {
+        myCount,
+        partnerCount,
+        unlocked,
+        pairToken: unlocked ? room.pairToken : null,
+        partnerSaved: room.savedBy.has(partnerId),
+        iSaved: room.savedBy.has(socket.id),
+      });
+
+      if (partnerSocket) {
+        partnerSocket.emit('friend:gate_update', {
+          myCount: partnerCount,
+          partnerCount: myCount,
+          unlocked,
+          pairToken: unlocked ? room.pairToken : null,
+          partnerSaved: room.savedBy.has(socket.id),
+          iSaved: room.savedBy.has(partnerId),
+        });
+      }
+    });
+
+    socket.on('chat:typing', (payload: { isTyping?: boolean }) => {
+      const roomId = socketToRoom.get(socket.id);
+      if (!roomId) return;
+      const room = activeRooms.get(roomId);
+      if (!room) return;
+
+      const [u1, u2] = room.users;
+      const partnerId = u1 === socket.id ? u2 : u1;
+      const partnerSocket = io.sockets.sockets.get(partnerId);
+      if (partnerSocket) {
+        partnerSocket.emit('chat:typing', { isTyping: Boolean(payload?.isTyping) });
+      }
+    });
+
+    socket.on('chat:reaction', (payload: { messageId?: string; emoji?: ReactionEmoji }) => {
+      const roomId = socketToRoom.get(socket.id);
+      if (!roomId) return;
+      const room = activeRooms.get(roomId);
+      if (!room) return;
+
+      if (typeof payload?.messageId !== 'string' || !isValidReaction(payload?.emoji)) {
+        return;
+      }
+
+      const targetMsg = room.messages.find((m) => m.id === payload.messageId);
+      if (!targetMsg) return;
+
+      const clientId = room.clientIds[socket.id];
+      const current = targetMsg.reactions[clientId] || [];
+      const exists = current.includes(payload.emoji);
+      targetMsg.reactions[clientId] = exists
+        ? current.filter((e) => e !== payload.emoji)
+        : [...current, payload.emoji];
+
+      io.to(roomId).emit('chat:reaction_update', {
+        messageId: targetMsg.id,
+        reactions: targetMsg.reactions,
+      });
+    });
+
+    socket.on('friend:save', () => {
+      const roomId = socketToRoom.get(socket.id);
+      if (!roomId) return;
+      const room = activeRooms.get(roomId);
+      if (!room || !room.pairToken) return;
+
+      const [u1, u2] = room.users;
+      const partnerId = u1 === socket.id ? u2 : u1;
+
+      if ((room.counts[socket.id] || 0) < 10 || (room.counts[partnerId] || 0) < 10) {
+        return;
+      }
+
+      room.savedBy.add(socket.id);
+
+      const currentTokens = socketSavedTokens.get(socket.id) || new Set<string>();
+      currentTokens.add(room.pairToken);
+      socketSavedTokens.set(socket.id, currentTokens);
+
+      socket.emit('friend:gate_update', {
+        myCount: room.counts[socket.id] || 0,
+        partnerCount: room.counts[partnerId] || 0,
+        unlocked: true,
+        pairToken: room.pairToken,
+        partnerSaved: room.savedBy.has(partnerId),
+        iSaved: true,
+      });
+
+      const partnerSocket = io.sockets.sockets.get(partnerId);
+      if (partnerSocket) {
+        partnerSocket.emit('friend:gate_update', {
+          myCount: room.counts[partnerId] || 0,
+          partnerCount: room.counts[socket.id] || 0,
+          unlocked: true,
+          pairToken: room.pairToken,
+          partnerSaved: true,
+          iSaved: room.savedBy.has(partnerId),
+        });
+      }
+
+      broadcastFriendPresence(io);
+    });
+
+    socket.on('friend:reconnect', (payload: { token?: string; faculty?: FacultyTag }) => {
+      const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
+      if (!token) return;
+      const myFaculty: FacultyTag = isValidFaculty(payload?.faculty) ? payload.faculty : 'Any';
+      const myClientId = socketToClientId.get(socket.id) || socket.id;
+
+      // Leave any existing room or queue
+      const existingRoomId = socketToRoom.get(socket.id);
+      if (existingRoomId) {
+        destroyRoom(io, existingRoomId, socket.id, 'self_skipped', 'partner_skipped');
+      }
+      removeFromQueue(socket.id);
+      clearPendingTokenWaitersForSocket(socket.id);
+
+      // Check if friend is already waiting on this token
+      const waiter = pendingTokenWaiters.get(token);
+      if (waiter && waiter.socketId !== socket.id) {
+        const friendSocket = io.sockets.sockets.get(waiter.socketId);
+        pendingTokenWaiters.delete(token);
+        if (friendSocket && friendSocket.connected && !socketToRoom.has(friendSocket.id)) {
+          createRoom(
+            io,
+            socket,
+            myClientId,
+            myFaculty,
+            friendSocket,
+            waiter.clientId,
+            waiter.faculty,
+            true
+          );
+          return;
+        }
+      }
+
+      // Otherwise register as waiting & ping any online socket holding this token
+      pendingTokenWaiters.set(token, {
+        token,
+        socketId: socket.id,
+        clientId: myClientId,
+        faculty: myFaculty,
+        createdAt: Date.now(),
+      });
+
+      let pinged = false;
+      for (const [otherId, otherTokens] of socketSavedTokens.entries()) {
+        if (otherId !== socket.id && otherTokens.has(token) && !socketToRoom.has(otherId)) {
+          const otherSocket = io.sockets.sockets.get(otherId);
+          if (otherSocket) {
+            otherSocket.emit('friend:reconnect_invite', {
+              token,
+              fromSocketId: socket.id,
+              faculty: myFaculty,
+            });
+            pinged = true;
+            break;
+          }
+        }
+      }
+
+      socket.emit('friend:reconnect_waiting', { token, friendOnline: pinged });
+    });
+
+    socket.on('friend:accept_reconnect', (payload: { token?: string; faculty?: FacultyTag }) => {
+      const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
+      if (!token) return;
+      const waiter = pendingTokenWaiters.get(token);
+      if (!waiter || waiter.socketId === socket.id) {
+        socket.emit('friend:reconnect_expired', { token });
+        return;
+      }
+
+      const waiterSocket = io.sockets.sockets.get(waiter.socketId);
+      pendingTokenWaiters.delete(token);
+      if (!waiterSocket || !waiterSocket.connected) {
+        socket.emit('friend:reconnect_expired', { token });
+        return;
+      }
+
+      const existingRoomId = socketToRoom.get(socket.id);
+      if (existingRoomId) {
+        destroyRoom(io, existingRoomId, socket.id, 'self_skipped', 'partner_skipped');
+      }
+      removeFromQueue(socket.id);
+
+      const myFaculty: FacultyTag = isValidFaculty(payload?.faculty) ? payload.faculty : 'Any';
+      const myClientId = socketToClientId.get(socket.id) || socket.id;
+
+      createRoom(
+        io,
+        waiterSocket,
+        waiter.clientId,
+        waiter.faculty,
+        socket,
+        myClientId,
+        myFaculty,
+        true
+      );
+    });
+
+    socket.on('friend:cancel_reconnect', (payload: { token?: string }) => {
+      const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
+      if (token) {
+        const waiter = pendingTokenWaiters.get(token);
+        if (waiter && waiter.socketId === socket.id) {
+          pendingTokenWaiters.delete(token);
+        }
+      }
+    });
+
+    socket.on('chat:skip', () => {
+      const roomId = socketToRoom.get(socket.id);
+      if (roomId) {
+        destroyRoom(io, roomId, socket.id, 'self_skipped', 'partner_skipped');
+      }
+    });
+
+    socket.on('chat:report', () => {
+      const roomId = socketToRoom.get(socket.id);
+      if (!roomId) return;
+      const room = activeRooms.get(roomId);
+      if (!room) return;
+
+      const [u1, u2] = room.users;
+      const partnerId = u1 === socket.id ? u2 : u1;
+
+      pruneExpiredReports();
+      temporaryReportLogs.push({
+        id: crypto.randomUUID(),
+        reportedAt: Date.now(),
+        reporterFaculty: room.faculties[socket.id] || 'Any',
+        partnerFaculty: room.faculties[partnerId] || 'Any',
+        messages: room.messages.slice(-20).map((m) => ({ ...m })),
+      });
+
+      destroyRoom(io, roomId, socket.id, 'reported_by_self', 'reported_by_partner');
+    });
+
+    socket.on('disconnect', () => {
+      removeFromQueue(socket.id);
+      clearPendingTokenWaitersForSocket(socket.id);
+      socketSavedTokens.delete(socket.id);
+      socketToClientId.delete(socket.id);
+      socketToFaculty.delete(socket.id);
+
+      const roomId = socketToRoom.get(socket.id);
+      if (roomId) {
+        destroyRoom(io, roomId, socket.id, 'disconnected', 'partner_left');
+      }
+
+      broadcastOnlineCount();
+      broadcastFriendPresence(io);
+    });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`MBSTU Strangers running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('Failed to start MBSTU Strangers server:', err);
+  process.exit(1);
+});
