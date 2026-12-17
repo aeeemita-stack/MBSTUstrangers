@@ -48,9 +48,9 @@ export function FriendsDrawer({
       <div className="w-full sm:max-w-md bg-white dark:bg-[#131c26] rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl max-h-[85dvh] flex flex-col">
         <div className="sm:hidden w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mt-3" />
 
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+            <Users className="w-4 h-4 text-teal-600 dark:text-teal-400" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Saved Friends
             </h2>
@@ -98,12 +98,12 @@ export function FriendsDrawer({
                               }}
                               maxLength={40}
                               autoFocus
-                              className="w-full px-2.5 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                              className="w-full px-2.5 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
                             />
                             <button
                               type="button"
                               onClick={() => commitEdit(friend.token)}
-                              className="min-h-[36px] min-w-[36px] rounded-lg bg-teal-700 text-white flex items-center justify-center"
+                              className="min-h-[36px] min-w-[36px] rounded-lg bg-teal-600 text-white flex items-center justify-center"
                               aria-label="Save nickname"
                             >
                               <Check className="w-4 h-4" />
@@ -120,7 +120,7 @@ export function FriendsDrawer({
                               <span
                                 className={
                                   isOnline
-                                    ? 'text-teal-700 dark:text-teal-400 font-medium'
+                                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
                                     : 'text-slate-400 dark:text-slate-500'
                                 }
                               >
@@ -169,7 +169,7 @@ export function FriendsDrawer({
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
           Tokens live only in this browser&apos;s local storage. Clearing browser data removes them.
         </div>
       </div>

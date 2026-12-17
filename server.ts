@@ -265,10 +265,21 @@ async function bootstrap() {
     pingTimeout: 15000,
   });
 
+  const broadcastOnlineCount = () => {
+    const count = io.of('/').sockets.size;
+    if (count > analytics.peakOnline) {
+      analytics.peakOnline = count;
+    }
+    io.emit('online_count', count);
+  };
+
+  const onlineHeartbeat = setInterval(broadcastOnlineCount, 15000);
+  onlineHeartbeat.unref?.();
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      online: io.engine.clientsCount,
+      online: io.of('/').sockets.size,
     });
   });
 
@@ -279,7 +290,7 @@ async function bootstrap() {
       return;
     }
 
-    const onlineNow = io.engine.clientsCount;
+    const onlineNow = io.of('/').sockets.size;
     if (onlineNow > analytics.peakOnline) {
       analytics.peakOnline = onlineNow;
     }
@@ -422,19 +433,11 @@ async function bootstrap() {
       analytics.totalVisits += 1;
     }
 
-    if (io.engine.clientsCount > analytics.peakOnline) {
-      analytics.peakOnline = io.engine.clientsCount;
-    }
-
-    const broadcastOnlineCount = () => {
-      const count = io.engine.clientsCount;
-      if (count > analytics.peakOnline) {
-        analytics.peakOnline = count;
-      }
-      io.emit('online:count', { count });
-    };
-
     broadcastOnlineCount();
+
+    socket.on('get_online_count', () => {
+      socket.emit('online_count', io.of('/').sockets.size);
+    });
 
     socket.on('client:hello', (payload: { clientId?: string; savedTokens?: string[] }) => {
       const clientId =
@@ -452,7 +455,7 @@ async function bootstrap() {
         socketSavedTokens.set(socket.id, cleanSet);
         broadcastFriendPresence(io);
       }
-      socket.emit('online:count', { count: io.engine.clientsCount });
+      socket.emit('online_count', io.of('/').sockets.size);
     });
 
     socket.on('friends:register', (payload: { savedTokens?: string[] }) => {

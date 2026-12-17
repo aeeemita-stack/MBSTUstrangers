@@ -101,19 +101,22 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    const syncSeenIfVisible = () => {
+    const syncOnVisible = () => {
       if (document.visibilityState === 'visible') {
         clearTabAlert();
+        if (socketRef.current?.connected) {
+          socketRef.current.emit('get_online_count');
+        }
         if (phaseRef.current === 'chatting') {
           socketRef.current?.emit('mark_seen', {});
         }
       }
     };
-    document.addEventListener('visibilitychange', syncSeenIfVisible);
-    window.addEventListener('focus', syncSeenIfVisible);
+    document.addEventListener('visibilitychange', syncOnVisible);
+    window.addEventListener('focus', syncOnVisible);
     return () => {
-      document.removeEventListener('visibilitychange', syncSeenIfVisible);
-      window.removeEventListener('focus', syncSeenIfVisible);
+      document.removeEventListener('visibilitychange', syncOnVisible);
+      window.removeEventListener('focus', syncOnVisible);
       clearTabAlert();
     };
   }, []);
@@ -132,15 +135,16 @@ export default function App() {
         clientId,
         savedTokens: currentFriends.map((f) => f.token),
       });
+      socket.emit('get_online_count');
     });
 
     socket.on('disconnect', () => {
       setIsConnected(false);
     });
 
-    socket.on('online:count', (payload: { count: number }) => {
-      if (typeof payload?.count === 'number') {
-        setOnlineCount(payload.count);
+    socket.on('online_count', (count: number) => {
+      if (typeof count === 'number' && Number.isFinite(count)) {
+        setOnlineCount(count);
       }
     });
 
@@ -461,12 +465,14 @@ export default function App() {
     <div
       className={`${
         inChatWorkspace ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
-      } flex flex-col bg-[#f8fafc] dark:bg-[#0b1118] text-slate-900 dark:text-slate-100 transition-colors`}
+      } flex flex-col bg-[#f8fafc] dark:bg-[#0b0f14] text-slate-900 dark:text-slate-100 transition-colors`}
     >
       <Header
         phase={phase}
         theme={theme}
         soundEnabled={soundEnabled}
+        onlineCount={onlineCount}
+        isConnected={isConnected}
         friendsCount={savedFriends.length}
         onlineFriendsCount={onlineFriendTokens.size}
         onToggleTheme={handleToggleTheme}
@@ -476,13 +482,13 @@ export default function App() {
       />
 
       {statusNotice && (
-        <div className="bg-teal-50 dark:bg-teal-950/60 border-b border-teal-200 dark:border-teal-900 px-4 py-2 text-center text-xs text-teal-800 dark:text-teal-200">
+        <div className="bg-teal-50 dark:bg-teal-950/60 border-b border-teal-200 dark:border-teal-900/50 px-4 py-2 text-center text-xs text-teal-800 dark:text-teal-200">
           {statusNotice}
         </div>
       )}
 
       {incomingInvite && phase !== 'chatting' && (
-        <div className="bg-white dark:bg-[#131c26] border-b border-teal-200 dark:border-teal-800 px-4 py-2.5">
+        <div className="bg-white dark:bg-[#131c26] border-b border-teal-200 dark:border-teal-900/60 px-4 py-2.5">
           <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
             <span className="font-medium text-slate-800 dark:text-slate-100">
               {invitedFriendName} wants to reconnect for a chat.
@@ -491,14 +497,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIncomingInvite(null)}
-                className="min-h-[36px] px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300"
+                className="min-h-[36px] px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 Ignore
               </button>
               <button
                 type="button"
                 onClick={handleAcceptInvite}
-                className="min-h-[36px] px-3.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 text-white dark:text-slate-950 text-xs font-semibold"
+                className="min-h-[36px] px-3.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-xs font-semibold"
               >
                 Accept &amp; Chat
               </button>

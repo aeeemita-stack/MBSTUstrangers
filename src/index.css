@@ -19,7 +19,7 @@
   }
 
   html.dark body {
-    background-color: #0b1118;
+    background-color: #0b0f14;
     color: #f1f5f9;
   }
 }
@@ -27,6 +27,25 @@
 .font-mono-num {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes onlineCountPop {
+  0% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-count-pop {
+  animation: onlineCountPop 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Explicit hex-only styles for html2canvas PNG capture (avoids Tailwind v4 oklch parsing errors) */
@@ -114,6 +133,11 @@
   border-bottom-right-radius: 4px;
 }
 
+.png-export-shell.is-dark .png-export-bubble.is-me {
+  background-color: #14b8a6;
+  color: #0f172a;
+}
+
 .png-export-bubble.is-stranger {
   background-color: #f1f5f9;
   color: #0f172a;
@@ -129,7 +153,7 @@
   margin-bottom: 6px;
   padding: 5px 8px;
   border-radius: 8px;
-  border-left: 2px solid #14b8a6;
+  border-left: 2px solid #0d9488;
   background-color: rgba(15, 23, 42, 0.06);
   font-size: 11px;
   line-height: 1.35;
@@ -138,6 +162,11 @@
 .png-export-bubble.is-me .png-export-quote {
   background-color: rgba(0, 0, 0, 0.16);
   border-left-color: #99f6e4;
+}
+
+.png-export-shell.is-dark .png-export-bubble.is-me .png-export-quote {
+  background-color: rgba(15, 23, 42, 0.14);
+  border-left-color: #0f172a;
 }
 
 .png-export-shell.is-dark .png-export-bubble.is-stranger .png-export-quote {

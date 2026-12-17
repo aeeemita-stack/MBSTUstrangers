@@ -78,9 +78,6 @@ export function loadThemePreference(): 'light' | 'dark' {
   try {
     const saved = localStorage.getItem(THEME_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
   } catch {
     // Ignore
   }
@@ -166,6 +163,10 @@ const EXPORT_HEX_CSS = `
     color: #ffffff;
     border-bottom-right-radius: 4px;
   }
+  .png-export-shell.is-dark .png-export-bubble.is-me {
+    background-color: #14b8a6;
+    color: #0f172a;
+  }
   .png-export-bubble.is-stranger {
     background-color: #f1f5f9;
     color: #0f172a;
@@ -179,7 +180,7 @@ const EXPORT_HEX_CSS = `
     margin-bottom: 6px;
     padding: 5px 8px;
     border-radius: 8px;
-    border-left: 2px solid #14b8a6;
+    border-left: 2px solid #0d9488;
     background-color: rgba(15, 23, 42, 0.06);
     font-size: 11px;
     line-height: 1.35;
@@ -187,6 +188,10 @@ const EXPORT_HEX_CSS = `
   .png-export-bubble.is-me .png-export-quote {
     background-color: rgba(0, 0, 0, 0.16);
     border-left-color: #99f6e4;
+  }
+  .png-export-shell.is-dark .png-export-bubble.is-me .png-export-quote {
+    background-color: rgba(15, 23, 42, 0.14);
+    border-left-color: #0f172a;
   }
   .png-export-shell.is-dark .png-export-bubble.is-stranger .png-export-quote {
     background-color: rgba(255, 255, 255, 0.07);
@@ -216,7 +221,7 @@ export async function exportChatSnapshotAsPng(
   const canvas = await html2canvas(element, {
     scale: 2,
     useCORS: true,
-    backgroundColor: isDark ? '#0b1118' : '#f8fafc',
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
     logging: false,
     onclone: (clonedDoc) => {
       clonedDoc

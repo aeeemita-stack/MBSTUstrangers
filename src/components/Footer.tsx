@@ -1,6 +1,6 @@
 export function Footer() {
   return (
-    <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b1118] py-5 px-4 sm:px-6">
+    <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1722] py-5 px-4 sm:px-6 transition-colors">
       <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
         <p className="leading-relaxed max-w-xl">
           Unofficial, student-made project for Mawlana Bhashani Science and Technology University
