@@ -9,7 +9,6 @@ import {
   Send,
   ShieldAlert,
   SkipForward,
-  SmilePlus,
   Sparkles,
   UserPlus,
   UserX,
@@ -51,6 +50,9 @@ interface ChatViewProps {
 
 const SWIPE_REPLY_THRESHOLD = 54;
 const SWIPE_MAX_OFFSET = 76;
+const LONG_PRESS_DURATION_MS = 400;
+const LONG_PRESS_MOVE_TOLERANCE = 10;
+const PICKER_EMOJIS: readonly ReactionEmoji[] = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
 
 function formatTime(ts: number): string {
   try {
@@ -96,6 +98,7 @@ interface MessageRowProps {
   onSelectReply: (msg: ChatMessage) => void;
   onJumpToMessage: (messageId: string) => void;
   registerNode: (id: string, node: HTMLDivElement | null) => void;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
 }
 
 function SwipeableMessageRow({
@@ -110,9 +113,17 @@ function SwipeableMessageRow({
   onSelectReply,
   onJumpToMessage,
   registerNode,
+  scrollContainerRef,
 }: MessageRowProps) {
   const [dragX, setDragX] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
+  const [pickerPlacement, setPickerPlacement] = useState<'above' | 'below'>('above');
+
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(
+    null
+  );
 
   const touchStateRef = useRef<{
     startX: number;
@@ -120,6 +131,20 @@ function SwipeableMessageRow({
     axis: 'x' | 'y' | null;
     triggered: boolean;
   } | null>(null);
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => {
+      cancelLongPress();
+    };
+  }, []);
 
   const isMe = msg.sender === 'me';
   const reactionEntries = Object.entries(msg.reactions || {});
@@ -157,9 +182,11 @@ function SwipeableMessageRow({
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
       if (Math.abs(dy) >= Math.abs(dx)) {
         state.axis = 'y';
+        cancelLongPress();
         return;
       }
       state.axis = 'x';
+      cancelLongPress();
       setIsSwiping(true);
     }
 
@@ -183,8 +210,48 @@ function SwipeableMessageRow({
       onSelectReply(msg);
     }
     touchStateRef.current = null;
+    cancelLongPress();
     setIsSwiping(false);
     setDragX(0);
+  };
+
+  const handleBubblePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (phase !== 'chatting') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+
+    cancelLongPress();
+    longPressOriginRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      pointerId: e.pointerId,
+    };
+
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressOriginRef.current = null;
+
+      const bubbleRect = bubbleRef.current?.getBoundingClientRect();
+      const containerTop = scrollContainerRef.current?.getBoundingClientRect().top ?? 0;
+      const spaceAbove = bubbleRect ? bubbleRect.top - containerTop : 120;
+      setPickerPlacement(spaceAbove < 84 ? 'below' : 'above');
+
+      setOpenPickerId(msg.id);
+      triggerHaptic(20);
+    }, LONG_PRESS_DURATION_MS);
+  };
+
+  const handleBubblePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = longPressOriginRef.current;
+    if (!origin || origin.pointerId !== e.pointerId) return;
+    const dx = e.clientX - origin.x;
+    const dy = e.clientY - origin.y;
+    if (
+      Math.abs(dx) > LONG_PRESS_MOVE_TOLERANCE ||
+      Math.abs(dy) > LONG_PRESS_MOVE_TOLERANCE
+    ) {
+      cancelLongPress();
+    }
   };
 
   const swipeProgress = Math.min(dragX / SWIPE_REPLY_THRESHOLD, 1);
@@ -237,88 +304,96 @@ function SwipeableMessageRow({
             isMe ? 'flex-row-reverse' : 'flex-row'
           }`}
         >
-          <div
-            className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words whitespace-pre-wrap ${
-              isMe
-                ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 rounded-br-xs'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs'
-            }`}
-          >
-            {msg.replyTo && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onJumpToMessage(msg.replyTo!.id);
-                }}
-                className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-lg border-l-2 transition-colors block ${
-                  isMe
-                    ? 'bg-black/15 hover:bg-black/25 border-teal-200 dark:border-teal-950 text-white/95 dark:text-slate-950'
-                    : 'bg-slate-200/75 hover:bg-slate-200 dark:bg-slate-700/70 dark:hover:bg-slate-700 border-teal-600 dark:border-teal-400 text-slate-800 dark:text-slate-100'
-                }`}
-                title="Jump to original message"
+          <div className="relative">
+            {openPickerId === msg.id && phase === 'chatting' && (
+              <div
+                data-reaction-picker="true"
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                role="toolbar"
+                aria-label="Message reactions"
+                className={`absolute z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-full border border-slate-200/85 dark:border-teal-400/25 bg-white/92 dark:bg-[#0f201e]/92 backdrop-blur-md shadow-xl animate-count-pop ${
+                  pickerPlacement === 'below' ? 'top-full mt-2' : 'bottom-full mb-2'
+                } ${isMe ? 'right-0' : 'left-0'}`}
               >
-                <span className="block text-[11px] font-semibold leading-tight">
-                  {msg.replyTo.sender === 'me' ? 'You' : 'Stranger'}
-                </span>
-                <span className="block text-xs opacity-85 line-clamp-2 break-words mt-0.5">
-                  {msg.replyTo.text}
-                </span>
-              </button>
+                {PICKER_EMOJIS.filter((em) => REACTION_EMOJIS.includes(em)).map(
+                  (emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        onToggleReaction(msg.id, emoji);
+                        triggerHaptic(10);
+                        setOpenPickerId(null);
+                      }}
+                      className="min-h-[38px] min-w-[38px] rounded-full hover:bg-slate-100/90 dark:hover:bg-teal-500/20 text-lg flex items-center justify-center transition-transform hover:scale-110 active:scale-95"
+                      aria-label={`React with ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  )
+                )}
+              </div>
             )}
-            <span>{msg.text}</span>
+
+            <div
+              ref={bubbleRef}
+              onPointerDown={handleBubblePointerDown}
+              onPointerMove={handleBubblePointerMove}
+              onPointerUp={cancelLongPress}
+              onPointerLeave={cancelLongPress}
+              onPointerCancel={cancelLongPress}
+              onContextMenu={(e) => {
+                if (phase === 'chatting') e.preventDefault();
+              }}
+              className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words whitespace-pre-wrap select-none [-webkit-touch-callout:none] transition-transform duration-150 ${
+                openPickerId === msg.id ? 'scale-[0.985] ring-2 ring-teal-400/45' : ''
+              } ${
+                isMe
+                  ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 rounded-br-xs'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs'
+              }`}
+            >
+              {msg.replyTo && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onJumpToMessage(msg.replyTo!.id);
+                  }}
+                  className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-lg border-l-2 transition-colors block ${
+                    isMe
+                      ? 'bg-black/15 hover:bg-black/25 border-teal-200 dark:border-teal-950 text-white/95 dark:text-slate-950'
+                      : 'bg-slate-200/75 hover:bg-slate-200 dark:bg-slate-700/70 dark:hover:bg-slate-700 border-teal-600 dark:border-teal-400 text-slate-800 dark:text-slate-100'
+                  }`}
+                  title="Jump to original message"
+                >
+                  <span className="block text-[11px] font-semibold leading-tight">
+                    {msg.replyTo.sender === 'me' ? 'You' : 'Stranger'}
+                  </span>
+                  <span className="block text-xs opacity-85 line-clamp-2 break-words mt-0.5">
+                    {msg.replyTo.text}
+                  </span>
+                </button>
+              )}
+              <span>{msg.text}</span>
+            </div>
           </div>
 
           {phase === 'chatting' && (
-            <div className="relative shrink-0 flex items-center">
+            <div className="relative shrink-0 hidden sm:flex items-center">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   onSelectReply(msg);
                 }}
-                className="hidden sm:flex min-h-[34px] min-w-[34px] rounded-full text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                className="min-h-[34px] min-w-[34px] rounded-full text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                 aria-label="Reply to message"
                 title="Reply"
               >
                 <Reply className="w-4 h-4" />
               </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setOpenPickerId((prev) => (prev === msg.id ? null : msg.id));
-                }}
-                className="min-h-[34px] min-w-[34px] rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                aria-label="React to message"
-                title="React"
-              >
-                <SmilePlus className="w-4 h-4" />
-              </button>
-
-              {openPickerId === msg.id && (
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className={`absolute bottom-10 z-20 flex items-center gap-0.5 p-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg ${
-                    isMe ? 'right-0' : 'left-0'
-                  }`}
-                >
-                  {REACTION_EMOJIS.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => {
-                        onToggleReaction(msg.id, emoji);
-                        setOpenPickerId(null);
-                      }}
-                      className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-base flex items-center justify-center transition-transform active:scale-95"
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -420,6 +495,7 @@ export function ChatView({
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [icebreakerCooldown, setIcebreakerCooldown] = useState(0);
 
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const exportRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -466,6 +542,26 @@ export function ChatView({
     setIcebreakerCooldown(3);
     onSendIcebreaker();
   };
+
+  useEffect(() => {
+    if (!openPickerId) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-reaction-picker="true"]')) return;
+      setOpenPickerId(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenPickerId(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openPickerId]);
 
   useEffect(() => {
     if (!showReportModal) return;
@@ -669,7 +765,11 @@ export function ChatView({
 
       {/* Scrollable Message Feed */}
       <div
+        ref={scrollContainerRef}
         className="flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4 space-y-3"
+        onScroll={() => {
+          if (openPickerId) setOpenPickerId(null);
+        }}
         onClick={() => {
           if (openPickerId) setOpenPickerId(null);
         }}
@@ -757,6 +857,7 @@ export function ChatView({
               onSelectReply={handleSelectReply}
               onJumpToMessage={handleJumpToMessage}
               registerNode={registerMessageNode}
+              scrollContainerRef={scrollContainerRef}
             />
           )
         )}
