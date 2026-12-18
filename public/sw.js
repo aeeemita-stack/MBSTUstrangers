@@ -1,10 +1,9 @@
-const CACHE_NAME = 'mbstu-strangers-shell-v1';
+const CACHE_NAME = 'mbstu-strangers-shell-v2';
 const APP_SHELL_ASSETS = [
   '/',
   '/manifest.json',
-  '/icon.svg',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
+  '/icon-192.png',
+  '/icon-512.png',
   '/apple-touch-icon.png',
 ];
 
@@ -61,11 +60,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only cache same-origin requests and never intercept realtime/API/admin routes
+  // Only handle same-origin requests and always pass through realtime/API/admin routes
   if (url.origin !== self.location.origin) return;
   if (isExcludedPath(url.pathname)) return;
 
-  // Navigation requests: network-first, falling back to cached shell when offline
+  // Navigation requests: network-first with cached shell fallback when offline
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
