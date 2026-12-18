@@ -29,6 +29,7 @@ export interface ReplyContext {
 export interface ChatMessage {
   id: string;
   sender: 'me' | 'stranger' | 'system';
+  type?: 'text' | 'icebreaker';
   text: string;
   timestamp: number;
   status?: MessageStatus;
@@ -41,6 +42,7 @@ export interface ServerMessagePayload {
   id: string;
   tempId?: string;
   senderClientId: string;
+  type?: 'text' | 'icebreaker';
   text: string;
   timestamp: number;
   status?: MessageStatus;

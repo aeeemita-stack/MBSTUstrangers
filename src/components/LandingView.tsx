@@ -1,4 +1,5 @@
 import { ArrowRight, Clock, Lock, MessageSquare, ShieldCheck, UserCheck } from 'lucide-react';
+import { PWAInstallBanner } from './PWAInstallBanner';
 import type { ChatTimeoutPayload, SavedFriend } from '../types/chat';
 
 interface LandingViewProps {
@@ -32,7 +33,7 @@ export function LandingView({
     <main className="flex-1 px-4 sm:px-6 py-6 sm:py-10">
       <div className="max-w-5xl mx-auto">
         {/* Centered MBSTU Crest */}
-        <div className="flex flex-col items-center justify-center mb-6 sm:mb-8">
+        <div className="flex flex-col items-center justify-center mb-5 sm:mb-6">
           <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-white border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden flex items-center justify-center">
             <img
               src="/assets/aistudio/Logo_cd53652b.png"
@@ -42,6 +43,8 @@ export function LandingView({
             />
           </div>
         </div>
+
+        <PWAInstallBanner />
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
           {/* Primary Matching Card */}

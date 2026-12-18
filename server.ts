@@ -8,6 +8,7 @@ import { Server, type Socket } from 'socket.io';
 import { Redis } from '@upstash/redis';
 import { createServer as createViteServer } from 'vite';
 import { maskSensitiveContent } from './server/filters.ts';
+import { pickRandomIcebreaker } from './src/data/icebreakers.ts';
 import {
   FACULTY_TAGS,
   REACTION_EMOJIS,
@@ -34,6 +35,7 @@ interface RoomState {
   pairToken: string | null;
   savedBy: Set<string>;
   reportedBy: Set<string>;
+  lastIcebreakerText: string | null;
   createdAt: number;
 }
 
@@ -60,6 +62,7 @@ const TIMEOUT_DURATION_SECONDS = 1800; // 30 minutes
 const TIMEOUT_MESSAGE =
   'You have been temporarily restricted for 30 minutes due to multiple reports.';
 const REPORT_CONFIRM_MESSAGE = 'Stranger reported. Finding someone new...';
+const ICEBREAKER_COOLDOWN_MS = 3000;
 
 const waitingQueue: WaitingEntry[] = [];
 const activeRooms = new Map<string, RoomState>();
@@ -68,6 +71,7 @@ const socketToClientId = new Map<string, string>();
 const socketToClientHash = new Map<string, string>();
 const socketToFaculty = new Map<string, FacultyTag>();
 const socketSavedTokens = new Map<string, Set<string>>();
+const socketIcebreakerLastAt = new Map<string, number>();
 const pendingTokenWaiters = new Map<string, PendingReconnectWaiter>();
 const countedSessions = new Set<string>();
 const memoryReports = new Map<string, MemoryReportBucket>();
@@ -546,6 +550,7 @@ function createRoom(
     pairToken: null,
     savedBy: new Set<string>(),
     reportedBy: new Set<string>(),
+    lastIcebreakerText: null,
     createdAt: Date.now(),
   };
 
@@ -1240,6 +1245,38 @@ async function bootstrap() {
       }
     });
 
+    socket.on('chat:icebreaker', () => {
+      const roomId = socketToRoom.get(socket.id);
+      if (!roomId) return;
+      const room = activeRooms.get(roomId);
+      if (!room) return;
+
+      const now = Date.now();
+      const lastSentAt = socketIcebreakerLastAt.get(socket.id) || 0;
+      if (now - lastSentAt < ICEBREAKER_COOLDOWN_MS) return;
+      socketIcebreakerLastAt.set(socket.id, now);
+
+      const picked = pickRandomIcebreaker(room.lastIcebreakerText);
+      room.lastIcebreakerText = picked.en;
+
+      const icebreakerMsg: ServerMessagePayload = {
+        id: crypto.randomUUID(),
+        senderClientId: 'system',
+        type: 'icebreaker',
+        text: picked.en,
+        timestamp: now,
+        masked: false,
+        reactions: {},
+      };
+
+      // Broadcast curated plain-text question to both matched strangers
+      // Intentionally excluded from report/abuse checks and friend-gate message counts
+      io.to(roomId).emit('chat:message', {
+        ...icebreakerMsg,
+        sender: 'system',
+      });
+    });
+
     socket.on('mark_seen', (payload?: { messageIds?: string[] }) => {
       const roomId = socketToRoom.get(socket.id);
       if (!roomId) return;
@@ -1547,6 +1584,7 @@ async function bootstrap() {
       socketToClientId.delete(socket.id);
       socketToClientHash.delete(socket.id);
       socketToFaculty.delete(socket.id);
+      socketIcebreakerLastAt.delete(socket.id);
 
       const roomId = socketToRoom.get(socket.id);
       if (roomId) {

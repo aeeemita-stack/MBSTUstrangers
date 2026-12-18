@@ -34,6 +34,7 @@ import {
   saveThemePreference,
 } from './utils/friendsStorage';
 import { clearTabAlert, playMessageSound, triggerTabAlert } from './utils/sound';
+import { triggerHaptic } from './utils/haptics';
 
 const INITIAL_FRIEND_GATE: FriendGateState = {
   myCount: 0,
@@ -259,12 +260,13 @@ export default function App() {
       if (soundEnabledRef.current) {
         playMessageSound('match');
       }
+      triggerHaptic([30, 40, 30]);
       triggerTabAlert('Matched!');
     });
 
     socket.on(
       'chat:message',
-      (payload: ServerMessagePayload & { sender: 'me' | 'stranger' }) => {
+      (payload: ServerMessagePayload & { sender: 'me' | 'stranger' | 'system' }) => {
         setMessages((prev) => {
           if (payload.sender === 'me' && payload.tempId) {
             const tempIdx = prev.findIndex((m) => m.id === payload.tempId);
@@ -277,6 +279,7 @@ export default function App() {
                 text: payload.text,
                 timestamp: payload.timestamp,
                 masked: payload.masked,
+                type: payload.type ?? existing.type,
                 replyTo: payload.replyTo ?? existing.replyTo,
                 status:
                   existing.status === 'seen' || existing.status === 'delivered'
@@ -293,9 +296,13 @@ export default function App() {
             {
               id: payload.id,
               sender: payload.sender,
+              type: payload.type,
               text: payload.text,
               timestamp: payload.timestamp,
-              status: payload.status || (payload.sender === 'me' ? 'sent' : 'delivered'),
+              status:
+                payload.sender === 'system'
+                  ? undefined
+                  : payload.status || (payload.sender === 'me' ? 'sent' : 'delivered'),
               masked: payload.masked,
               replyTo: payload.replyTo,
               reactions: payload.reactions || {},
@@ -307,6 +314,9 @@ export default function App() {
           setPartnerTyping(false);
           if (soundEnabledRef.current) {
             playMessageSound('message');
+          }
+          if (phaseRef.current === 'chatting') {
+            triggerHaptic(20);
           }
           triggerTabAlert('New message');
           if (document.visibilityState === 'visible') {
@@ -387,7 +397,11 @@ export default function App() {
 
     socket.on('chat:ended', (payload: { reason: EndReason }) => {
       setPartnerTyping(false);
-      setEndReason(payload?.reason || 'partner_left');
+      const reason = payload?.reason || 'partner_left';
+      setEndReason(reason);
+      if (reason === 'partner_left' && phaseRef.current === 'chatting') {
+        triggerHaptic([40, 30, 40]);
+      }
       setPhase((current) => (current === 'chatting' ? 'ended' : current));
     });
 
@@ -484,6 +498,7 @@ export default function App() {
     ]);
 
     socketRef.current?.emit('chat:message', { text, tempId, replyTo });
+    triggerHaptic(15);
   };
 
   const handleTypingChange = (isTyping: boolean) => {
@@ -492,6 +507,11 @@ export default function App() {
 
   const handleToggleReaction = (messageId: string, emoji: ReactionEmoji) => {
     socketRef.current?.emit('chat:reaction', { messageId, emoji });
+  };
+
+  const handleSendIcebreaker = () => {
+    triggerHaptic(25);
+    socketRef.current?.emit('chat:icebreaker');
   };
 
   const handleSaveFriend = (alias: string) => {
@@ -516,6 +536,7 @@ export default function App() {
     setStatusNotice(null);
     setReconnectTarget(null);
     if (phase === 'chatting') {
+      triggerHaptic(25);
       socketRef.current?.emit('chat:skip');
     }
     socketRef.current?.emit('queue:join', {
@@ -525,6 +546,7 @@ export default function App() {
   };
 
   const handleReport = () => {
+    triggerHaptic([40, 30, 40]);
     socketRef.current?.emit('report_stranger');
   };
 
@@ -711,6 +733,7 @@ export default function App() {
           endReason={endReason}
           friendGate={friendGate}
           onSendMessage={handleSendMessage}
+          onSendIcebreaker={handleSendIcebreaker}
           onTypingChange={handleTypingChange}
           onToggleReaction={handleToggleReaction}
           onSaveFriend={handleSaveFriend}

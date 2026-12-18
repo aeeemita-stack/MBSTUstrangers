@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   SkipForward,
   SmilePlus,
+  Sparkles,
   UserPlus,
   UserX,
   X,
@@ -26,6 +27,7 @@ import {
   type ReplyContext,
 } from '../types/chat';
 import { exportChatSnapshotAsPng } from '../utils/friendsStorage';
+import { triggerHaptic } from '../utils/haptics';
 
 interface ChatViewProps {
   phase: Extract<ChatPhase, 'chatting' | 'ended'>;
@@ -38,6 +40,7 @@ interface ChatViewProps {
   endReason: EndReason | null;
   friendGate: FriendGateState;
   onSendMessage: (text: string, replyTo?: ReplyContext) => void;
+  onSendIcebreaker: () => void;
   onTypingChange: (isTyping: boolean) => void;
   onToggleReaction: (messageId: string, emoji: ReactionEmoji) => void;
   onSaveFriend: (alias: string) => void;
@@ -167,13 +170,7 @@ function SwipeableMessageRow({
       setDragX(clamped);
       if (clamped >= SWIPE_REPLY_THRESHOLD && !state.triggered) {
         state.triggered = true;
-        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-          try {
-            navigator.vibrate(10);
-          } catch {
-            // Ignore vibration failures
-          }
-        }
+        triggerHaptic(10);
       }
     } else {
       setDragX(0);
@@ -404,6 +401,7 @@ export function ChatView({
   endReason,
   friendGate,
   onSendMessage,
+  onSendIcebreaker,
   onTypingChange,
   onToggleReaction,
   onSaveFriend,
@@ -420,6 +418,7 @@ export function ChatView({
   const [friendAlias, setFriendAlias] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [icebreakerCooldown, setIcebreakerCooldown] = useState(0);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
   const exportRef = useRef<HTMLDivElement | null>(null);
@@ -450,8 +449,23 @@ export function ChatView({
     }
     if (phase !== 'chatting') {
       setShowReportModal(false);
+      setIcebreakerCooldown(0);
     }
   }, [phase, messages.length]);
+
+  useEffect(() => {
+    if (icebreakerCooldown <= 0) return;
+    const timer = setTimeout(() => {
+      setIcebreakerCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [icebreakerCooldown]);
+
+  const handleIcebreakerClick = () => {
+    if (phase !== 'chatting' || icebreakerCooldown > 0) return;
+    setIcebreakerCooldown(3);
+    onSendIcebreaker();
+  };
 
   useEffect(() => {
     if (!showReportModal) return;
@@ -669,41 +683,83 @@ export function ChatView({
         </div>
 
         {messages.length === 0 && phase === 'chatting' && (
-          <div className="max-w-md mx-auto pt-3 pb-2">
-            <p className="text-xs font-medium text-center text-slate-500 dark:text-slate-400 mb-2.5">
-              Tap a campus icebreaker to start:
-            </p>
-            <div className="flex flex-col gap-2">
-              {quickIcebreakers.map((item) => (
-                <button
-                  key={item.en}
-                  type="button"
-                  onClick={() => onSendMessage(item.en)}
-                  className="text-left px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 hover:border-teal-600 dark:hover:border-teal-500 text-xs sm:text-sm text-slate-700 dark:text-slate-200 transition-colors"
-                >
-                  {item.en}
-                </button>
-              ))}
+          <div className="max-w-md mx-auto pt-3 pb-2 space-y-3">
+            <div className="rounded-2xl border border-teal-200/80 dark:border-teal-500/25 bg-teal-50/75 dark:bg-[#0f201e]/80 backdrop-blur-md p-4 text-center space-y-3">
+              <p className="text-xs sm:text-sm text-slate-700 dark:text-teal-50/90 leading-relaxed">
+                Not sure what to say first? Drop a fun MBSTU campus question for both of you.
+              </p>
+              <button
+                type="button"
+                onClick={handleIcebreakerClick}
+                disabled={icebreakerCooldown > 0}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-teal-300/80 dark:border-teal-400/35 bg-white/90 dark:bg-teal-500/15 hover:bg-teal-100/80 dark:hover:bg-teal-500/25 text-teal-800 dark:text-teal-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-55 disabled:cursor-not-allowed"
+              >
+                <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-300" />
+                <span>
+                  {icebreakerCooldown > 0
+                    ? `Icebreaker (${icebreakerCooldown}s)`
+                    : 'Send Icebreaker'}
+                </span>
+              </button>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium text-center text-slate-500 dark:text-slate-400 mb-2">
+                Or tap a quick starter:
+              </p>
+              <div className="flex flex-col gap-2">
+                {quickIcebreakers.map((item) => (
+                  <button
+                    key={item.en}
+                    type="button"
+                    onClick={() => onSendMessage(item.en)}
+                    className="text-left px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 hover:border-teal-600 dark:hover:border-teal-500 text-xs sm:text-sm text-slate-700 dark:text-slate-200 transition-colors"
+                  >
+                    {item.en}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
 
-        {messages.map((msg) => (
-          <SwipeableMessageRow
-            key={msg.id}
-            msg={msg}
-            phase={phase}
-            clientId={clientId}
-            isLastSeen={msg.id === lastSeenMessageId}
-            isHighlighted={msg.id === highlightedMsgId}
-            openPickerId={openPickerId}
-            setOpenPickerId={setOpenPickerId}
-            onToggleReaction={onToggleReaction}
-            onSelectReply={handleSelectReply}
-            onJumpToMessage={handleJumpToMessage}
-            registerNode={registerMessageNode}
-          />
-        ))}
+        {messages.map((msg) =>
+          msg.type === 'icebreaker' || msg.sender === 'system' ? (
+            <div
+              key={msg.id}
+              ref={(node) => registerMessageNode(msg.id, node)}
+              className="flex justify-center py-1"
+            >
+              <div className="max-w-[92%] sm:max-w-[78%] rounded-2xl border border-teal-200/80 dark:border-teal-400/25 bg-teal-50/85 dark:bg-[#0f2421]/85 backdrop-blur-md px-4 py-3 text-center shadow-xs">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300 mb-1">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Icebreaker</span>
+                </div>
+                <p className="text-sm leading-relaxed text-teal-950 dark:text-teal-50 break-words">
+                  {msg.text}
+                </p>
+                <span className="block text-[10px] text-teal-700/70 dark:text-teal-300/65 mt-1">
+                  {formatTime(msg.timestamp)}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <SwipeableMessageRow
+              key={msg.id}
+              msg={msg}
+              phase={phase}
+              clientId={clientId}
+              isLastSeen={msg.id === lastSeenMessageId}
+              isHighlighted={msg.id === highlightedMsgId}
+              openPickerId={openPickerId}
+              setOpenPickerId={setOpenPickerId}
+              onToggleReaction={onToggleReaction}
+              onSelectReply={handleSelectReply}
+              onJumpToMessage={handleJumpToMessage}
+              registerNode={registerMessageNode}
+            />
+          )
+        )}
 
         {friendGate.partnerSaved && !friendGate.iSaved && phase === 'chatting' && (
           <div className="text-center py-1">
@@ -781,6 +837,23 @@ export function ChatView({
         </div>
       ) : (
         <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1722]">
+          <div className="px-3 sm:px-4 pt-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleIcebreakerClick}
+              disabled={icebreakerCooldown > 0}
+              className="min-h-[32px] px-3 py-1 rounded-full border border-teal-200/85 dark:border-teal-400/25 bg-teal-50/80 dark:bg-[#0f201e]/85 backdrop-blur-md hover:bg-teal-100/80 dark:hover:bg-teal-950/75 text-xs font-medium text-teal-800 dark:text-teal-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-55 disabled:cursor-not-allowed whitespace-nowrap"
+              title="Send a random MBSTU campus icebreaker question"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-300" />
+              <span>
+                {icebreakerCooldown > 0
+                  ? `Icebreaker (${icebreakerCooldown}s)`
+                  : 'Icebreaker'}
+              </span>
+            </button>
+          </div>
+
           {replyingTo && (
             <div className="px-3 sm:px-4 pt-2.5 pb-1 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-900/50 border-b border-slate-100 dark:border-slate-800/80">
               <div className="min-w-0 flex-1 border-l-2 border-teal-600 dark:border-teal-400 pl-2.5 py-0.5">
@@ -958,6 +1031,17 @@ export function ChatView({
 
           <div className="png-export-messages">
             {messages.map((msg) => {
+              if (msg.type === 'icebreaker' || msg.sender === 'system') {
+                return (
+                  <div key={`exp-${msg.id}`} className="png-export-row is-icebreaker">
+                    <div className="png-export-icebreaker">
+                      <div className="png-export-icebreaker-label">Icebreaker</div>
+                      <div>{msg.text}</div>
+                    </div>
+                  </div>
+                );
+              }
+
               const isMe = msg.sender === 'me';
               const emojis = Array.from(
                 new Set(Object.values(msg.reactions || {}).flat())
