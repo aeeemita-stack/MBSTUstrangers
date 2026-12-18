@@ -57,7 +57,7 @@ export function PWAInstallBanner() {
                 id="ios-install-title"
                 className="text-base font-semibold text-slate-900 dark:text-slate-100"
               >
-                Install MBSTU Chat on iOS
+                Install MBSTU Strangers on iOS
               </h3>
               <button
                 type="button"

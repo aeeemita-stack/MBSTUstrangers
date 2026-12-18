@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mbstu-strangers-shell-v2';
+const CACHE_NAME = 'mbstu-strangers-shell-v3';
 const APP_SHELL_ASSETS = [
   '/',
   '/manifest.json',
