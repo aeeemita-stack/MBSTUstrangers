@@ -123,27 +123,33 @@ export function EmailVerificationCard({
   };
 
   return (
-    <div className="rounded-2xl border border-teal-200/85 dark:border-teal-400/25 bg-teal-50/75 dark:bg-[#0f201e]/85 backdrop-blur-md p-4 sm:p-5 space-y-4">
+    <div className="rounded-2xl border border-teal-400/25 bg-[#0d2224]/92 dark:bg-[#0f201e]/90 backdrop-blur-md p-4 sm:p-5 space-y-4 shadow-sm">
       <div className="flex items-start gap-3">
-        <div className="w-9 h-9 rounded-xl bg-teal-600/15 dark:bg-teal-400/15 border border-teal-500/25 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0 mt-0.5">
+        <div className="w-9 h-9 rounded-xl bg-teal-400/15 border border-teal-400/25 text-teal-300 flex items-center justify-center shrink-0 mt-0.5">
           <ShieldCheck className="w-4 h-4" />
         </div>
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Student Verification
+          <h2 className="text-sm font-semibold text-white">
+            MBSTU Students Only
           </h2>
-          <p className="mt-1 text-xs text-slate-600 dark:text-teal-100/80 leading-relaxed">
-            MBSTU students only. Your @mbstu.ac.bd email is only used once to send a code
-            and is never stored—your chats stay 100% anonymous.
+          <p className="mt-1 text-xs text-teal-100/80 leading-relaxed">
+            Enter your @mbstu.ac.bd email to get a one-time code. No emails or personal
+            data are collected or stored—this is only to verify you are an MBSTU student.
+            Your chats stay 100% anonymous.
+          </p>
+          <p className="mt-1.5 text-[11px] text-teal-200/55 leading-snug">
+            Tip: Check your Spam/Junk folder if the code doesn&apos;t arrive within a
+            minute.
           </p>
         </div>
       </div>
 
       {!emailConfigured && (
-        <div className="rounded-xl border border-amber-300/60 dark:border-amber-500/30 bg-amber-50/85 dark:bg-amber-950/35 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        <div className="rounded-xl border border-amber-400/35 bg-amber-950/45 px-3 py-2 text-xs text-amber-200">
           Email delivery isn&apos;t configured yet on this server. Add{' '}
-          <span className="font-mono-num font-semibold">EMAIL_API_KEY</span> in environment
-          secrets to enable verification codes.
+          <span className="font-mono-num font-semibold">GMAIL_USER</span> and{' '}
+          <span className="font-mono-num font-semibold">GMAIL_APP_PASS</span> in
+          environment secrets to enable verification codes.
         </div>
       )}
 
@@ -151,7 +157,7 @@ export function EmailVerificationCard({
         <form onSubmit={handleSendOtp} className="space-y-3" noValidate>
           <div className="relative">
             <Mail
-              className="w-4 h-4 text-teal-600/80 dark:text-teal-300/70 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-teal-300/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -165,14 +171,14 @@ export function EmailVerificationCard({
               autoComplete="email"
               inputMode="email"
               disabled={busy}
-              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-teal-500/25 bg-white/95 dark:bg-[#071412]/80 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:opacity-60"
+              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border border-teal-400/30 bg-slate-900/50 backdrop-blur-md text-sm text-white placeholder:text-teal-200/45 focus:outline-none focus:ring-2 focus:ring-teal-400/70 focus:border-teal-400/60 disabled:opacity-60 [&:-webkit-autofill]:[box-shadow:0_0_0_1000px_#0c1f23_inset] [&:-webkit-autofill]:[-webkit-text-fill-color:#ffffff]"
             />
           </div>
 
           <button
             type="submit"
             disabled={busy || resendCooldown > 0 || !email.trim()}
-            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {busy ? (
               <>
@@ -193,7 +199,7 @@ export function EmailVerificationCard({
         <form onSubmit={handleVerifyOtp} className="space-y-3" noValidate>
           <div className="relative">
             <KeyRound
-              className="w-4 h-4 text-teal-600/80 dark:text-teal-300/70 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-teal-300/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -209,14 +215,14 @@ export function EmailVerificationCard({
               maxLength={6}
               autoFocus
               disabled={busy}
-              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-teal-500/25 bg-white/95 dark:bg-[#071412]/80 text-base font-mono-num tracking-[0.28em] text-center text-slate-900 dark:text-slate-100 placeholder:text-slate-400 placeholder:tracking-[0.28em] focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:opacity-60"
+              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border border-teal-400/30 bg-slate-900/50 backdrop-blur-md text-base font-mono-num tracking-[0.28em] text-center text-white placeholder:text-teal-200/45 placeholder:tracking-[0.28em] focus:outline-none focus:ring-2 focus:ring-teal-400/70 focus:border-teal-400/60 disabled:opacity-60"
             />
           </div>
 
           <button
             type="submit"
             disabled={busy || otp.length !== 6}
-            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {busy ? (
               <>
@@ -240,7 +246,7 @@ export function EmailVerificationCard({
                 setError(null);
                 setNotice(null);
               }}
-              className="text-slate-600 dark:text-slate-300 hover:text-teal-700 dark:hover:text-teal-300 hover:underline"
+              className="text-slate-300 hover:text-teal-300 hover:underline"
             >
               Change email
             </button>
@@ -249,7 +255,7 @@ export function EmailVerificationCard({
               type="button"
               disabled={busy || resendCooldown > 0}
               onClick={() => void handleSendOtp()}
-              className="font-medium text-teal-700 dark:text-teal-300 hover:underline disabled:opacity-50 disabled:no-underline"
+              className="font-medium text-teal-300 hover:underline disabled:opacity-50 disabled:no-underline"
             >
               {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend code'}
             </button>
@@ -258,13 +264,13 @@ export function EmailVerificationCard({
       )}
 
       {notice && !error && (
-        <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+        <p className="text-xs text-emerald-300 font-medium">
           {notice}
         </p>
       )}
 
       {error && (
-        <p role="alert" className="text-xs text-rose-700 dark:text-rose-300 font-medium">
+        <p role="alert" className="text-xs text-rose-300 font-medium">
           {error}
         </p>
       )}

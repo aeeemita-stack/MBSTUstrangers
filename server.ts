@@ -21,7 +21,7 @@ import {
   generateSixDigitOtp,
   normalizeMbstuEmail,
   parseCookieValue,
-  sendOtpEmailViaResend,
+  sendOtpEmailViaGmail,
   sha256Salted,
   signAnonymousJwt,
   verifyAnonymousJwt,
@@ -644,9 +644,9 @@ async function bootstrap() {
     cleanEnvValue(process.env.ADMIN_SECRET) ||
     FALLBACK_HASH_SALT;
   const jwtSecret = cleanEnvValue(process.env.JWT_SECRET) || FALLBACK_JWT_SECRET;
-  const emailApiKey = cleanEnvValue(process.env.EMAIL_API_KEY);
-  const emailFrom =
-    cleanEnvValue(process.env.EMAIL_FROM) || 'MBSTU Strangers <onboarding@resend.dev>';
+  const gmailUser = cleanEnvValue(process.env.GMAIL_USER);
+  const gmailAppPass = cleanEnvValue(process.env.GMAIL_APP_PASS).replace(/\s+/g, '');
+  const gmailConfigured = gmailUser.length > 0 && gmailAppPass.length > 0;
 
   const pruneMemoryAuth = () => {
     const now = Date.now();
@@ -934,7 +934,7 @@ async function bootstrap() {
     res.json({
       verified: verified.valid,
       expiresAt: verified.valid ? verified.expiresAt : null,
-      emailConfigured: emailApiKey.length > 0,
+      emailConfigured: gmailConfigured,
       online: io.of('/').sockets.size,
     });
   });
@@ -950,10 +950,10 @@ async function bootstrap() {
       return;
     }
 
-    if (!emailApiKey) {
+    if (!gmailConfigured) {
       res.status(503).json({
         error:
-          'Email verification service is not configured yet. Please set EMAIL_API_KEY on the server.',
+          'Email verification service is not configured yet. Please set GMAIL_USER and GMAIL_APP_PASS on the server.',
       });
       return;
     }
@@ -985,9 +985,9 @@ async function bootstrap() {
     const otpHash = sha256Salted(otp, jwtSecret);
     await storeOtpEntry(emailHash, otpHash);
 
-    const delivery = await sendOtpEmailViaResend({
-      apiKey: emailApiKey,
-      from: emailFrom,
+    const delivery = await sendOtpEmailViaGmail({
+      gmailUser,
+      gmailAppPass,
       to: normalizedEmail,
       otp,
     });

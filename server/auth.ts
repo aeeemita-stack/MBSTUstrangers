@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import nodemailer, { type Transporter } from 'nodemailer';
 
 export const ANON_JWT_TTL_SECONDS = 14 * 24 * 60 * 60; // 14 days
 export const OTP_TTL_SECONDS = 5 * 60; // 5 minutes
@@ -167,15 +168,34 @@ export function buildVerifiedCookieHeader(token: string): string {
   return `${VERIFIED_COOKIE_NAME}=${encodeURIComponent(token)}; Max-Age=${ANON_JWT_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned`;
 }
 
-export async function sendOtpEmailViaResend(params: {
-  apiKey: string;
-  from: string;
+let cachedGmailKey: string | null = null;
+let cachedGmailTransporter: Transporter | null = null;
+
+function getGmailTransporter(gmailUser: string, gmailAppPass: string): Transporter {
+  const key = sha256Salted(gmailUser, gmailAppPass);
+  if (cachedGmailTransporter && cachedGmailKey === key) {
+    return cachedGmailTransporter;
+  }
+  cachedGmailTransporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: {
+      user: gmailUser,
+      pass: gmailAppPass,
+    },
+  });
+  cachedGmailKey = key;
+  return cachedGmailTransporter;
+}
+
+export async function sendOtpEmailViaGmail(params: {
+  gmailUser: string;
+  gmailAppPass: string;
   to: string;
   otp: string;
 }): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
-  const { apiKey, from, to, otp } = params;
+  const { gmailUser, gmailAppPass, to, otp } = params;
   const textBody = [
-    'Your MBSTU Strangers verification code is:',
+    'Your MBSTU Stranger verification code is:',
     '',
     `    ${otp}`,
     '',
@@ -188,7 +208,7 @@ export async function sendOtpEmailViaResend(params: {
 <html>
   <body style="margin:0;padding:24px;background:#071412;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f1f5f9;">
     <div style="max-width:420px;margin:0 auto;background:#0f201e;border:1px solid #1e4b45;border-radius:16px;padding:24px;text-align:center;">
-      <div style="font-size:16px;font-weight:700;color:#2dd4bf;margin-bottom:8px;">MBSTU Strangers</div>
+      <div style="font-size:16px;font-weight:700;color:#2dd4bf;margin-bottom:8px;">MBSTU Stranger</div>
       <p style="font-size:14px;color:#cbd5e1;margin:0 0 18px;line-height:1.5;">
         Enter this 6-digit code to verify your student status:
       </p>
@@ -203,35 +223,21 @@ export async function sendOtpEmailViaResend(params: {
 </html>`;
 
   try {
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from,
-        to: [to],
-        subject: 'Your MBSTU Strangers verification code',
-        text: textBody,
-        html: htmlBody,
-      }),
+    const transporter = getGmailTransporter(gmailUser, gmailAppPass);
+    await transporter.sendMail({
+      from: `"MBSTU Stranger" <${gmailUser}>`,
+      to,
+      subject: 'Your MBSTU Stranger verification code',
+      text: textBody,
+      html: htmlBody,
     });
-
-    if (!response.ok) {
-      return {
-        ok: false,
-        status: response.status >= 500 ? 502 : 400,
-        message: 'Could not send verification email right now. Please try again later.',
-      };
-    }
 
     return { ok: true };
   } catch {
     return {
       ok: false,
       status: 502,
-      message: 'Could not reach the email delivery service. Please try again shortly.',
+      message: 'Could not send verification email right now. Please try again later.',
     };
   }
 }
