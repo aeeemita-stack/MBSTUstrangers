@@ -123,21 +123,37 @@ export function EmailVerificationCard({
   };
 
   return (
-    <div className="rounded-2xl border border-teal-400/25 bg-[#0d2224]/92 dark:bg-[#0f201e]/90 backdrop-blur-md p-4 sm:p-5 space-y-4 shadow-sm">
+    <div
+      className="rounded-2xl border p-4 sm:p-5 space-y-4 theme-surface-card"
+      style={{ borderColor: 'var(--border-subtle)' }}
+    >
       <div className="flex items-start gap-3">
-        <div className="w-9 h-9 rounded-xl bg-teal-400/15 border border-teal-400/25 text-teal-300 flex items-center justify-center shrink-0 mt-0.5">
+        <div
+          className="w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 theme-transition"
+          style={{
+            backgroundColor: 'var(--accent-soft)',
+            borderColor: 'var(--accent-border)',
+            color: 'var(--accent)',
+          }}
+        >
           <ShieldCheck className="w-4 h-4" />
         </div>
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-white">
+          <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
             MBSTU Students Only
           </h2>
-          <p className="mt-1 text-xs text-teal-100/80 leading-relaxed">
+          <p
+            className="mt-1 text-xs leading-relaxed"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             Enter your @mbstu.ac.bd email to get a one-time code. No emails or personal
             data are collected or stored—this is only to verify you are an MBSTU student.
             Your chats stay 100% anonymous.
           </p>
-          <p className="mt-1.5 text-[11px] text-teal-200/55 leading-snug">
+          <p
+            className="mt-1.5 text-[11px] leading-snug"
+            style={{ color: 'var(--text-muted)' }}
+          >
             Tip: Check your Spam/Junk folder if the code doesn&apos;t arrive within a
             minute.
           </p>
@@ -145,7 +161,7 @@ export function EmailVerificationCard({
       </div>
 
       {!emailConfigured && (
-        <div className="rounded-xl border border-amber-400/35 bg-amber-950/45 px-3 py-2 text-xs text-amber-200">
+        <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-200">
           Email delivery isn&apos;t configured yet on this server. Add{' '}
           <span className="font-mono-num font-semibold">GMAIL_USER</span> and{' '}
           <span className="font-mono-num font-semibold">GMAIL_APP_PASS</span> in
@@ -157,7 +173,8 @@ export function EmailVerificationCard({
         <form onSubmit={handleSendOtp} className="space-y-3" noValidate>
           <div className="relative">
             <Mail
-              className="w-4 h-4 text-teal-300/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-80"
+              style={{ color: 'var(--accent)' }}
               aria-hidden="true"
             />
             <input
@@ -171,14 +188,14 @@ export function EmailVerificationCard({
               autoComplete="email"
               inputMode="email"
               disabled={busy}
-              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border border-teal-400/30 bg-slate-900/50 backdrop-blur-md text-sm text-white placeholder:text-teal-200/45 focus:outline-none focus:ring-2 focus:ring-teal-400/70 focus:border-teal-400/60 disabled:opacity-60 [&:-webkit-autofill]:[box-shadow:0_0_0_1000px_#0c1f23_inset] [&:-webkit-autofill]:[-webkit-text-fill-color:#ffffff]"
+              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border text-sm disabled:opacity-60 theme-input"
             />
           </div>
 
           <button
             type="submit"
             disabled={busy || resendCooldown > 0 || !email.trim()}
-            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed theme-btn-primary"
           >
             {busy ? (
               <>
@@ -199,7 +216,8 @@ export function EmailVerificationCard({
         <form onSubmit={handleVerifyOtp} className="space-y-3" noValidate>
           <div className="relative">
             <KeyRound
-              className="w-4 h-4 text-teal-300/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-80"
+              style={{ color: 'var(--accent)' }}
               aria-hidden="true"
             />
             <input
@@ -215,14 +233,14 @@ export function EmailVerificationCard({
               maxLength={6}
               autoFocus
               disabled={busy}
-              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border border-teal-400/30 bg-slate-900/50 backdrop-blur-md text-base font-mono-num tracking-[0.28em] text-center text-white placeholder:text-teal-200/45 placeholder:tracking-[0.28em] focus:outline-none focus:ring-2 focus:ring-teal-400/70 focus:border-teal-400/60 disabled:opacity-60"
+              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl border text-base font-mono-num tracking-[0.28em] text-center placeholder:tracking-[0.28em] disabled:opacity-60 theme-input"
             />
           </div>
 
           <button
             type="submit"
             disabled={busy || otp.length !== 6}
-            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full min-h-[46px] px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed theme-btn-primary"
           >
             {busy ? (
               <>
@@ -246,7 +264,8 @@ export function EmailVerificationCard({
                 setError(null);
                 setNotice(null);
               }}
-              className="text-slate-300 hover:text-teal-300 hover:underline"
+              className="hover:underline transition-colors"
+              style={{ color: 'var(--text-secondary)' }}
             >
               Change email
             </button>
@@ -255,7 +274,8 @@ export function EmailVerificationCard({
               type="button"
               disabled={busy || resendCooldown > 0}
               onClick={() => void handleSendOtp()}
-              className="font-medium text-teal-300 hover:underline disabled:opacity-50 disabled:no-underline"
+              className="font-medium hover:underline disabled:opacity-50 disabled:no-underline"
+              style={{ color: 'var(--accent)' }}
             >
               {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend code'}
             </button>
@@ -264,13 +284,13 @@ export function EmailVerificationCard({
       )}
 
       {notice && !error && (
-        <p className="text-xs text-emerald-300 font-medium">
+        <p className="text-xs font-medium" style={{ color: 'var(--accent)' }}>
           {notice}
         </p>
       )}
 
       {error && (
-        <p role="alert" className="text-xs text-rose-300 font-medium">
+        <p role="alert" className="text-xs text-rose-500 dark:text-rose-300 font-medium">
           {error}
         </p>
       )}

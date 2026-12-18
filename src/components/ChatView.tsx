@@ -25,12 +25,12 @@ import {
   type ReactionEmoji,
   type ReplyContext,
 } from '../types/chat';
+import { useTheme } from '../context/ThemeContext';
 import { exportChatSnapshotAsPng } from '../utils/friendsStorage';
 import { triggerHaptic } from '../utils/haptics';
 
 interface ChatViewProps {
   phase: Extract<ChatPhase, 'chatting' | 'ended'>;
-  theme: 'light' | 'dark';
   clientId: string;
   partnerFaculty: FacultyTag;
   isFriendReconnect: boolean;
@@ -264,11 +264,17 @@ function SwipeableMessageRow({
       onTouchMove={handleTouchMove}
       onTouchEnd={finishTouch}
       onTouchCancel={finishTouch}
-      className={`relative touch-pan-y rounded-2xl transition-colors duration-300 ${
+      className="relative touch-pan-y rounded-2xl animate-msg-enter transition-colors duration-300"
+      style={
         isHighlighted
-          ? 'ring-2 ring-teal-500/70 bg-teal-50/60 dark:bg-teal-950/35 px-2 py-1 -mx-2'
-          : ''
-      }`}
+          ? {
+              boxShadow: '0 0 0 2px var(--accent-ring)',
+              backgroundColor: 'var(--accent-soft)',
+              padding: '4px 8px',
+              margin: '0 -8px',
+            }
+          : undefined
+      }
     >
       {/* Left Swipe Reply Indicator */}
       {dragX > 2 && (
@@ -281,11 +287,20 @@ function SwipeableMessageRow({
           }}
         >
           <div
-            className={`w-8 h-8 rounded-full flex items-center justify-center border transition-colors ${
+            className="w-8 h-8 rounded-full flex items-center justify-center border transition-colors"
+            style={
               thresholdMet
-                ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 border-teal-700 dark:border-teal-500'
-                : 'bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-400 border-teal-200 dark:border-teal-800'
-            }`}
+                ? {
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--accent-text)',
+                    borderColor: 'var(--accent)',
+                  }
+                : {
+                    backgroundColor: 'var(--surface-elevated)',
+                    color: 'var(--accent)',
+                    borderColor: 'var(--border-strong)',
+                  }
+            }
           >
             <Reply className="w-4 h-4" />
           </div>
@@ -312,7 +327,7 @@ function SwipeableMessageRow({
                 onPointerDown={(e) => e.stopPropagation()}
                 role="toolbar"
                 aria-label="Message reactions"
-                className={`absolute z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-full border border-slate-200/85 dark:border-teal-400/25 bg-white/92 dark:bg-[#0f201e]/92 backdrop-blur-md shadow-xl animate-count-pop ${
+                className={`absolute z-30 flex items-center gap-0.5 px-1.5 py-1 rounded-full border animate-count-pop theme-surface-elevated ${
                   pickerPlacement === 'below' ? 'top-full mt-2' : 'bottom-full mb-2'
                 } ${isMe ? 'right-0' : 'left-0'}`}
               >
@@ -326,7 +341,7 @@ function SwipeableMessageRow({
                         triggerHaptic(10);
                         setOpenPickerId(null);
                       }}
-                      className="min-h-[38px] min-w-[38px] rounded-full hover:bg-slate-100/90 dark:hover:bg-teal-500/20 text-lg flex items-center justify-center transition-transform hover:scale-110 active:scale-95"
+                      className="min-h-[38px] min-w-[38px] rounded-full text-lg flex items-center justify-center transition-transform hover:scale-110 active:scale-95 theme-btn-ghost"
                       aria-label={`React with ${emoji}`}
                     >
                       {emoji}
@@ -346,13 +361,20 @@ function SwipeableMessageRow({
               onContextMenu={(e) => {
                 if (phase === 'chatting') e.preventDefault();
               }}
-              className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words whitespace-pre-wrap select-none [-webkit-touch-callout:none] transition-transform duration-150 ${
-                openPickerId === msg.id ? 'scale-[0.985] ring-2 ring-teal-400/45' : ''
-              } ${
-                isMe
-                  ? 'bg-teal-700 dark:bg-teal-500 text-white dark:text-slate-950 rounded-br-xs'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-bl-xs'
-              }`}
+              className={`px-4 py-2.5 rounded-2xl border text-sm leading-relaxed break-words whitespace-pre-wrap select-none [-webkit-touch-callout:none] transition-all duration-150 ${
+                openPickerId === msg.id ? 'scale-[0.985]' : ''
+              } ${isMe ? 'rounded-br-md' : 'rounded-bl-md'}`}
+              style={{
+                backgroundColor: isMe ? 'var(--bubble-me)' : 'var(--bubble-stranger)',
+                borderColor: isMe
+                  ? 'var(--bubble-me-border)'
+                  : 'var(--bubble-stranger-border)',
+                color: isMe ? 'var(--bubble-me-text)' : 'var(--bubble-stranger-text)',
+                boxShadow:
+                  openPickerId === msg.id
+                    ? '0 0 0 2px var(--accent-ring), var(--shadow-bubble)'
+                    : 'var(--shadow-bubble)',
+              }}
             >
               {msg.replyTo && (
                 <button
@@ -361,11 +383,14 @@ function SwipeableMessageRow({
                     e.stopPropagation();
                     onJumpToMessage(msg.replyTo!.id);
                   }}
-                  className={`w-full text-left mb-1.5 px-2.5 py-1.5 rounded-lg border-l-2 transition-colors block ${
-                    isMe
-                      ? 'bg-black/15 hover:bg-black/25 border-teal-200 dark:border-teal-950 text-white/95 dark:text-slate-950'
-                      : 'bg-slate-200/75 hover:bg-slate-200 dark:bg-slate-700/70 dark:hover:bg-slate-700 border-teal-600 dark:border-teal-400 text-slate-800 dark:text-slate-100'
-                  }`}
+                  className="w-full text-left mb-1.5 px-2.5 py-1.5 rounded-lg border-l-2 transition-opacity hover:opacity-90 block"
+                  style={{
+                    backgroundColor: isMe
+                      ? 'var(--quote-me-bg)'
+                      : 'var(--quote-stranger-bg)',
+                    borderLeftColor: 'var(--accent)',
+                    color: isMe ? 'var(--bubble-me-text)' : 'var(--bubble-stranger-text)',
+                  }}
                   title="Jump to original message"
                 >
                   <span className="block text-[11px] font-semibold leading-tight">
@@ -388,7 +413,7 @@ function SwipeableMessageRow({
                   e.stopPropagation();
                   onSelectReply(msg);
                 }}
-                className="min-h-[34px] min-w-[34px] rounded-full text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                className="min-h-[34px] min-w-[34px] rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all theme-btn-ghost"
                 aria-label="Reply to message"
                 title="Reply"
               >
@@ -400,9 +425,10 @@ function SwipeableMessageRow({
 
         {/* Reaction Pills, Timestamp, Read Receipt & Privacy Mask Metadata */}
         <div
-          className={`mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500 ${
+          className={`mt-1 flex flex-wrap items-center gap-1.5 text-[11px] ${
             isMe ? 'justify-end' : 'justify-start'
           }`}
+          style={{ color: 'var(--text-muted)' }}
         >
           {Array.from(reactionCounts.entries()).map(([emoji, info]) => (
             <button
@@ -410,11 +436,20 @@ function SwipeableMessageRow({
               type="button"
               disabled={phase !== 'chatting'}
               onClick={() => onToggleReaction(msg.id, emoji)}
-              className={`px-1.5 py-0.5 rounded-md border text-xs inline-flex items-center gap-1 transition-colors ${
+              className="px-2 py-0.5 rounded-full border text-xs inline-flex items-center gap-1 transition-colors"
+              style={
                 info.mine
-                  ? 'border-teal-600/50 bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-              }`}
+                  ? {
+                      borderColor: 'var(--accent-border)',
+                      backgroundColor: 'var(--accent-soft)',
+                      color: 'var(--accent)',
+                    }
+                  : {
+                      borderColor: 'var(--border-subtle)',
+                      backgroundColor: 'var(--surface-card)',
+                      color: 'var(--text-primary)',
+                    }
+              }
             >
               <span>{emoji}</span>
               {info.count > 1 && <span className="font-mono-num">{info.count}</span>}
@@ -441,20 +476,22 @@ function SwipeableMessageRow({
             >
               {msg.status === 'seen' ? (
                 <>
-                  <CheckCheck className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400" />
+                  <CheckCheck className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
                   {isLastSeen && (
-                    <span className="text-sky-600 dark:text-sky-400 font-medium">Seen</span>
+                    <span className="font-medium" style={{ color: 'var(--accent)' }}>
+                      Seen
+                    </span>
                   )}
                 </>
               ) : msg.status === 'delivered' ? (
-                <CheckCheck className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                <CheckCheck className="w-3.5 h-3.5 opacity-80" />
               ) : (
-                <Check className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                <Check className="w-3.5 h-3.5 opacity-80" />
               )}
             </span>
           )}
           {msg.masked && (
-            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+            <span className="inline-flex items-center gap-1 text-amber-500 dark:text-amber-400">
               <ShieldAlert className="w-3 h-3" />
               <span>Privacy masked</span>
             </span>
@@ -467,7 +504,6 @@ function SwipeableMessageRow({
 
 export function ChatView({
   phase,
-  theme,
   clientId,
   partnerFaculty,
   isFriendReconnect,
@@ -484,6 +520,7 @@ export function ChatView({
   onReport,
   onBackHome,
 }: ChatViewProps) {
+  const { theme } = useTheme();
   const [draft, setDraft] = useState('');
   const [replyingTo, setReplyingTo] = useState<ReplyContext | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
@@ -663,7 +700,7 @@ export function ChatView({
     setIsExporting(true);
     setExportNotice(null);
     try {
-      await exportChatSnapshotAsPng(exportRef.current, theme === 'dark');
+      await exportChatSnapshotAsPng(exportRef.current, theme);
       setExportNotice('Saved PNG');
       setTimeout(() => setExportNotice(null), 2200);
     } catch {
@@ -688,20 +725,26 @@ export function ChatView({
   };
 
   return (
-    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto min-h-0 bg-white dark:bg-[#0f1722] sm:border-x border-slate-200 dark:border-slate-800">
-      {/* Compact Chat Action & Friend Gate Bar */}
-      <div className="px-3 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#131c26]/95 flex flex-wrap items-center justify-between gap-2">
+    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto min-h-0">
+      {/* Sleek Floating Chat Action & Friend Gate Bar */}
+      <div className="mx-3 sm:mx-4 mt-2.5 sm:mt-3 px-3.5 sm:px-4 py-2 rounded-2xl border flex flex-wrap items-center justify-between gap-2 theme-surface-card">
         <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+          <span
+            className="font-semibold truncate"
+            style={{ color: 'var(--text-primary)' }}
+          >
             {isFriendReconnect ? 'Saved Friend' : `Stranger · ${partnerFaculty}`}
           </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+          <span aria-hidden="true" style={{ color: 'var(--border-strong)' }}>
             ·
           </span>
 
           {friendGate.unlocked ? (
             friendGate.iSaved ? (
-              <span className="inline-flex items-center gap-1 font-medium text-teal-700 dark:text-teal-400">
+              <span
+                className="inline-flex items-center gap-1 font-medium"
+                style={{ color: 'var(--accent)' }}
+              >
                 <Check className="w-3.5 h-3.5" />
                 <span>Friend saved</span>
               </span>
@@ -709,7 +752,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={openFriendDialog}
-                className="min-h-[36px] px-2.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                className="min-h-[36px] px-3 py-1 rounded-xl font-semibold inline-flex items-center gap-1.5 active:scale-[0.97] whitespace-nowrap theme-btn-primary"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Add Friend</span>
@@ -717,7 +760,8 @@ export function ChatView({
             )
           ) : (
             <span
-              className="text-slate-500 dark:text-slate-400 font-mono-num"
+              className="font-mono-num"
+              style={{ color: 'var(--text-secondary)' }}
               title="Send at least 10 messages each to unlock Add Friend"
             >
               Gate: {Math.min(friendGate.myCount, 10)}/10 &amp;{' '}
@@ -731,7 +775,7 @@ export function ChatView({
             type="button"
             onClick={handleExportPng}
             disabled={messages.length === 0 || isExporting}
-            className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-medium active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5 whitespace-nowrap theme-btn-outline"
             title="Save chat as PNG image"
           >
             <Camera className="w-3.5 h-3.5" />
@@ -744,7 +788,8 @@ export function ChatView({
             <button
               type="button"
               onClick={() => setShowReportModal(true)}
-              className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:border-rose-300 dark:hover:border-rose-800/80 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 inline-flex items-center justify-center transition-colors shrink-0"
+              className="min-h-[38px] min-w-[38px] rounded-xl border hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-500 dark:hover:text-rose-300 active:scale-[0.96] inline-flex items-center justify-center transition-all shrink-0 theme-btn-outline"
+              style={{ color: 'var(--text-secondary)' }}
               aria-label="Report stranger"
               title="Report stranger"
             >
@@ -755,7 +800,7 @@ export function ChatView({
           <button
             type="button"
             onClick={onSkipOrNext}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap active:scale-[0.97] theme-btn-primary"
           >
             <SkipForward className="w-3.5 h-3.5" />
             <span>{phase === 'chatting' ? 'Next / Skip' : 'Find Next'}</span>
@@ -775,7 +820,7 @@ export function ChatView({
         }}
       >
         <div className="text-center py-2">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
             {isFriendReconnect
               ? 'Reconnected with your saved MBSTU friend. Messages stay ephemeral.'
               : 'Connected with a random MBSTU student. Say hi in English or বাংলা!'}
@@ -783,18 +828,26 @@ export function ChatView({
         </div>
 
         {messages.length === 0 && phase === 'chatting' && (
-          <div className="max-w-md mx-auto pt-3 pb-2 space-y-3">
-            <div className="rounded-2xl border border-teal-200/80 dark:border-teal-500/25 bg-teal-50/75 dark:bg-[#0f201e]/80 backdrop-blur-md p-4 text-center space-y-3">
-              <p className="text-xs sm:text-sm text-slate-700 dark:text-teal-50/90 leading-relaxed">
+          <div className="max-w-md mx-auto pt-3 pb-2 space-y-3.5 animate-msg-enter">
+            <div className="rounded-2xl border p-5 text-center space-y-3 theme-surface-card">
+              <p
+                className="text-xs sm:text-sm leading-relaxed"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 Not sure what to say first? Drop a fun MBSTU campus question for both of you.
               </p>
               <button
                 type="button"
                 onClick={handleIcebreakerClick}
                 disabled={icebreakerCooldown > 0}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-teal-300/80 dark:border-teal-400/35 bg-white/90 dark:bg-teal-500/15 hover:bg-teal-100/80 dark:hover:bg-teal-500/25 text-teal-800 dark:text-teal-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-55 disabled:cursor-not-allowed"
+                className="min-h-[40px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-55 disabled:cursor-not-allowed hover:opacity-90"
+                style={{
+                  borderColor: 'var(--accent-border)',
+                  backgroundColor: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                }}
               >
-                <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-300" />
+                <Sparkles className="w-4 h-4" />
                 <span>
                   {icebreakerCooldown > 0
                     ? `Icebreaker (${icebreakerCooldown}s)`
@@ -804,7 +857,10 @@ export function ChatView({
             </div>
 
             <div>
-              <p className="text-xs font-medium text-center text-slate-500 dark:text-slate-400 mb-2">
+              <p
+                className="text-xs font-medium text-center mb-2"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 Or tap a quick starter:
               </p>
               <div className="flex flex-col gap-2">
@@ -813,7 +869,7 @@ export function ChatView({
                     key={item.en}
                     type="button"
                     onClick={() => onSendMessage(item.en)}
-                    className="text-left px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 hover:border-teal-600 dark:hover:border-teal-500 text-xs sm:text-sm text-slate-700 dark:text-slate-200 transition-colors"
+                    className="text-left px-4 py-2.5 rounded-xl border text-xs sm:text-sm active:scale-[0.99] theme-btn-outline"
                   >
                     {item.en}
                   </button>
@@ -828,17 +884,29 @@ export function ChatView({
             <div
               key={msg.id}
               ref={(node) => registerMessageNode(msg.id, node)}
-              className="flex justify-center py-1"
+              className="flex justify-center py-1 animate-msg-enter"
             >
-              <div className="max-w-[92%] sm:max-w-[78%] rounded-2xl border border-teal-200/80 dark:border-teal-400/25 bg-teal-50/85 dark:bg-[#0f2421]/85 backdrop-blur-md px-4 py-3 text-center shadow-xs">
-                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300 mb-1">
+              <div
+                className="max-w-[92%] sm:max-w-[78%] rounded-2xl border px-4 py-3 text-center theme-surface-card"
+                style={{ borderColor: 'var(--accent-border)' }}
+              >
+                <div
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider mb-1"
+                  style={{ color: 'var(--accent)' }}
+                >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>Icebreaker</span>
                 </div>
-                <p className="text-sm leading-relaxed text-teal-950 dark:text-teal-50 break-words">
+                <p
+                  className="text-sm leading-relaxed break-words"
+                  style={{ color: 'var(--text-primary)' }}
+                >
                   {msg.text}
                 </p>
-                <span className="block text-[10px] text-teal-700/70 dark:text-teal-300/65 mt-1">
+                <span
+                  className="block text-[10px] mt-1"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
                   {formatTime(msg.timestamp)}
                 </span>
               </div>
@@ -867,7 +935,8 @@ export function ChatView({
             <button
               type="button"
               onClick={openFriendDialog}
-              className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline"
+              className="text-xs font-medium hover:underline"
+              style={{ color: 'var(--accent)' }}
             >
               Stranger saved your friend token — click Add Friend to save theirs locally too.
             </button>
@@ -875,30 +944,58 @@ export function ChatView({
         )}
 
         {partnerTyping && phase === 'chatting' && (
-          <div className="flex items-start">
-            <div className="px-3.5 py-2 rounded-2xl rounded-bl-xs bg-slate-100 dark:bg-slate-800 text-xs text-slate-500 dark:text-slate-400">
-              Stranger is typing...
+          <div className="flex items-start animate-msg-enter" role="status" aria-live="polite">
+            <div
+              className="px-4 py-3 rounded-2xl rounded-bl-md border inline-flex items-center gap-1.5 theme-transition"
+              style={{
+                backgroundColor: 'var(--bubble-stranger)',
+                borderColor: 'var(--bubble-stranger-border)',
+                boxShadow: 'var(--shadow-bubble)',
+              }}
+            >
+              <span
+                className="typing-dot w-2 h-2 rounded-full"
+                style={{ backgroundColor: 'var(--accent)' }}
+              />
+              <span
+                className="typing-dot w-2 h-2 rounded-full"
+                style={{ backgroundColor: 'var(--accent)', animationDelay: '0.2s' }}
+              />
+              <span
+                className="typing-dot w-2 h-2 rounded-full"
+                style={{ backgroundColor: 'var(--accent)', animationDelay: '0.4s' }}
+              />
+              <span className="sr-only">Stranger is typing...</span>
             </div>
           </div>
         )}
 
         {phase === 'ended' && (
-          <div className="pt-2 pb-1">
+          <div className="pt-2 pb-1 animate-msg-enter">
             <div
               role="status"
               aria-live="polite"
-              className="max-w-sm mx-auto rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/95 dark:bg-[#131c26]/95 px-5 py-4 text-center space-y-3 shadow-xs"
+              className="max-w-sm mx-auto rounded-2xl border px-5 py-5 text-center space-y-3 theme-surface-card"
             >
-              <div className="w-9 h-9 mx-auto rounded-xl bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center">
+              <div
+                className="w-10 h-10 mx-auto rounded-xl flex items-center justify-center"
+                style={{
+                  backgroundColor: 'var(--surface-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
                 <UserX className="w-4 h-4" />
               </div>
-              <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+              <p
+                className="text-sm font-medium"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 {describeEndReason(endReason)}
               </p>
               <button
                 type="button"
                 onClick={onSkipOrNext}
-                className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                className="w-full min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] theme-btn-primary"
               >
                 <SkipForward className="w-4 h-4" />
                 <span>Find New Stranger</span>
@@ -910,16 +1007,16 @@ export function ChatView({
         <div ref={listEndRef} />
       </div>
 
-      {/* Ended Bar OR Reply Preview + Message Composer */}
+      {/* Ended Bar OR Sleek Floating Message Composer */}
       {phase === 'ended' ? (
-        <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131c26]">
-          <div className="flex flex-wrap items-center justify-center gap-2">
+        <div className="px-3 sm:px-4 pb-3 sm:pb-4 pt-1">
+          <div className="rounded-2xl border p-3 flex flex-wrap items-center justify-center gap-2 theme-surface-card">
             {messages.length > 0 && (
               <button
                 type="button"
                 onClick={handleExportPng}
                 disabled={isExporting}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
+                className="min-h-[42px] px-4 py-2 rounded-xl border text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] theme-btn-outline"
               >
                 <Camera className="w-4 h-4" />
                 <span>{exportNotice || 'Save Chat PNG'}</span>
@@ -929,7 +1026,8 @@ export function ChatView({
             <button
               type="button"
               onClick={onBackHome}
-              className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
+              className="min-h-[42px] px-4 py-2 rounded-xl border text-sm font-medium inline-flex items-center gap-2 active:scale-[0.98] theme-btn-outline"
+              style={{ color: 'var(--text-secondary)' }}
             >
               <Home className="w-4 h-4" />
               <span>Home</span>
@@ -937,98 +1035,128 @@ export function ChatView({
           </div>
         </div>
       ) : (
-        <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1722]">
-          <div className="px-3 sm:px-4 pt-2 flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={handleIcebreakerClick}
-              disabled={icebreakerCooldown > 0}
-              className="min-h-[32px] px-3 py-1 rounded-full border border-teal-200/85 dark:border-teal-400/25 bg-teal-50/80 dark:bg-[#0f201e]/85 backdrop-blur-md hover:bg-teal-100/80 dark:hover:bg-teal-950/75 text-xs font-medium text-teal-800 dark:text-teal-200 inline-flex items-center gap-1.5 transition-colors disabled:opacity-55 disabled:cursor-not-allowed whitespace-nowrap"
-              title="Send a random MBSTU campus icebreaker question"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-300" />
-              <span>
-                {icebreakerCooldown > 0
-                  ? `Icebreaker (${icebreakerCooldown}s)`
-                  : 'Icebreaker'}
-              </span>
-            </button>
-          </div>
-
-          {replyingTo && (
-            <div className="px-3 sm:px-4 pt-2.5 pb-1 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-900/50 border-b border-slate-100 dark:border-slate-800/80">
-              <div className="min-w-0 flex-1 border-l-2 border-teal-600 dark:border-teal-400 pl-2.5 py-0.5">
-                <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 leading-tight">
-                  Replying to {replyingTo.sender === 'me' ? 'You' : 'Stranger'}
-                </p>
-                <p className="text-xs text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                  {replyingTo.text}
-                </p>
+        <div className="px-3 sm:px-4 pb-3 sm:pb-4 pt-1">
+          <div className="rounded-2xl border overflow-hidden theme-surface-card">
+            {replyingTo && (
+              <div
+                className="px-4 pt-2.5 pb-2 flex items-center justify-between gap-2 border-b"
+                style={{
+                  backgroundColor: 'var(--surface-input)',
+                  borderColor: 'var(--border-subtle)',
+                }}
+              >
+                <div
+                  className="min-w-0 flex-1 border-l-2 pl-2.5 py-0.5"
+                  style={{ borderLeftColor: 'var(--accent)' }}
+                >
+                  <p
+                    className="text-[11px] font-semibold leading-tight"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Replying to {replyingTo.sender === 'me' ? 'You' : 'Stranger'}
+                  </p>
+                  <p
+                    className="text-xs truncate mt-0.5"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {replyingTo.text}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(null)}
+                  className="min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center shrink-0 theme-btn-ghost"
+                  aria-label="Cancel reply"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="p-2 sm:p-2.5 flex items-end gap-2">
               <button
                 type="button"
-                onClick={() => setReplyingTo(null)}
-                className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center justify-center shrink-0 transition-colors"
-                aria-label="Cancel reply"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="p-3 sm:p-4 flex items-end gap-2">
-            <textarea
-              ref={inputRef}
-              value={draft}
-              onChange={(e) => handleDraftChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSubmit();
+                onClick={handleIcebreakerClick}
+                disabled={icebreakerCooldown > 0}
+                className="min-h-[44px] px-3 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.96] disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 theme-btn-outline"
+                style={{ color: 'var(--accent)' }}
+                title="Send a random MBSTU campus icebreaker question"
+                aria-label={
+                  icebreakerCooldown > 0
+                    ? `Icebreaker cooldown ${icebreakerCooldown} seconds`
+                    : 'Send icebreaker question'
                 }
-              }}
-              placeholder="Message in English or বাংলা..."
-              rows={1}
-              maxLength={1000}
-              className="flex-1 min-h-[44px] max-h-28 resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600"
-            />
-            <button
-              type="submit"
-              disabled={!draft.trim()}
-              className="min-h-[44px] min-w-[44px] px-4 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
-              aria-label="Send message"
-            >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">Send</span>
-            </button>
-          </form>
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">
+                  {icebreakerCooldown > 0 ? `${icebreakerCooldown}s` : 'Icebreaker'}
+                </span>
+              </button>
+
+              <textarea
+                ref={inputRef}
+                value={draft}
+                onChange={(e) => handleDraftChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+                placeholder="Message in English or বাংলা..."
+                rows={1}
+                maxLength={1000}
+                className="flex-1 min-h-[44px] max-h-28 resize-none rounded-xl bg-transparent px-3 py-2.5 text-sm focus:outline-none theme-transition theme-placeholder"
+                style={{ color: 'var(--text-primary)' }}
+              />
+
+              <button
+                type="submit"
+                disabled={!draft.trim()}
+                className="min-h-[44px] min-w-[44px] px-4 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-1.5 disabled:opacity-35 disabled:cursor-not-allowed active:scale-[0.96] shrink-0 theme-btn-primary"
+                aria-label="Send message"
+              >
+                <Send className="w-4 h-4" />
+                <span className="hidden sm:inline">Send</span>
+              </button>
+            </form>
+          </div>
         </div>
       )}
 
       {/* Add Friend Modal (10-Message Friend Gate) */}
       {showAddFriendModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Save friend reconnection token"
         >
           <form
             onSubmit={confirmSaveFriend}
-            className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#131c26] p-6 shadow-xl space-y-4"
+            className="w-full max-w-sm rounded-2xl border p-6 space-y-4 theme-surface-elevated"
           >
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              <h3
+                className="text-base font-semibold"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 Save Friend Locally
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+              <p
+                className="text-xs mt-1 leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 You both passed 10 messages! Give this friend a nickname to store their
                 reconnection token in your browser.
               </p>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              <label
+                className="block text-xs font-medium mb-1.5"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 Nickname
               </label>
               <input
@@ -1037,7 +1165,7 @@ export function ChatView({
                 onChange={(e) => setFriendAlias(e.target.value)}
                 maxLength={40}
                 autoFocus
-                className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl border text-sm theme-input"
               />
             </div>
 
@@ -1045,13 +1173,13 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => setShowAddFriendModal(false)}
-                className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-medium theme-btn-ghost"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold"
+                className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold theme-btn-primary"
               >
                 Save Token
               </button>
@@ -1063,7 +1191,7 @@ export function ChatView({
       {/* Report Confirmation Modal */}
       {showReportModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="report-modal-title"
@@ -1071,20 +1199,24 @@ export function ChatView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-white/85 dark:bg-slate-900/80 backdrop-blur-md p-6 shadow-xl space-y-4"
+            className="w-full max-w-sm rounded-2xl border p-6 space-y-4 theme-surface-elevated"
           >
             <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200/80 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/12 border border-rose-400/30 text-rose-500 dark:text-rose-300 flex items-center justify-center shrink-0">
                 <Flag className="w-4 h-4" />
               </div>
               <div className="min-w-0">
                 <h3
                   id="report-modal-title"
-                  className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug"
+                  className="text-base font-semibold leading-snug"
+                  style={{ color: 'var(--text-primary)' }}
                 >
                   Report this stranger for abusive behavior or spam?
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                <p
+                  className="text-xs mt-1.5 leading-relaxed"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
                   You will be skipped to a new match immediately. No chat messages or
                   screenshots are stored.
                 </p>
@@ -1095,7 +1227,8 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => setShowReportModal(false)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/70 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors"
+                className="min-h-[42px] px-4 py-2 rounded-xl border text-sm font-medium theme-btn-outline"
+                style={{ color: 'var(--text-secondary)' }}
               >
                 Cancel
               </button>
@@ -1105,7 +1238,7 @@ export function ChatView({
                   setShowReportModal(false);
                   onReport();
                 }}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400 text-white dark:text-slate-950 text-sm font-semibold transition-colors"
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400 text-white dark:text-[#0D1117] text-sm font-semibold transition-colors"
               >
                 Report &amp; Skip
               </button>
@@ -1119,10 +1252,7 @@ export function ChatView({
         aria-hidden="true"
         className="fixed -left-[9999px] top-0 pointer-events-none select-none"
       >
-        <div
-          ref={exportRef}
-          className={`png-export-shell ${theme === 'dark' ? 'is-dark' : ''}`}
-        >
+        <div ref={exportRef} className="png-export-shell">
           <div className="png-export-header">
             <div className="png-export-brand">MBSTU Strangers</div>
             <div className="png-export-meta">

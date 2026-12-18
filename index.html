@@ -9,11 +9,37 @@
     <meta property="og:description" content="Anonymous 1-on-1 text-only stranger chat for Mawlana Bhashani Science and Technology University (MBSTU) students." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0f2428" />
+    <meta name="theme-color" content="#0D1117" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="MBSTU Strangers" />
+    <script>
+      (function () {
+        var valid = {
+          'midnight-sage': '#0D1117',
+          'night-lavender': '#100E1B',
+          'warm-charcoal': '#141210',
+          'daylight-mist': '#F4F6F5'
+        };
+        var theme = 'midnight-sage';
+        try {
+          var saved = localStorage.getItem('mbstu_theme');
+          if (saved && Object.prototype.hasOwnProperty.call(valid, saved)) {
+            theme = saved;
+          }
+        } catch (e) {}
+        var root = document.documentElement;
+        root.setAttribute('data-theme', theme);
+        if (theme === 'daylight-mist') {
+          root.classList.remove('dark');
+        } else {
+          root.classList.add('dark');
+        }
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', valid[theme]);
+      })();
+    </script>
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/png" sizes="192x192" href="/192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/512.png" />

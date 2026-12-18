@@ -26,12 +26,10 @@ import {
   getOrCreateClientId,
   loadSavedFriends,
   loadSoundPreference,
-  loadThemePreference,
   removeFriendFromStorage,
   renameFriendInStorage,
   saveFriendToStorage,
   saveSoundPreference,
-  saveThemePreference,
 } from './utils/friendsStorage';
 import { clearTabAlert, playMessageSound, triggerTabAlert } from './utils/sound';
 import { triggerHaptic } from './utils/haptics';
@@ -55,7 +53,6 @@ export default function App() {
     []
   );
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadSoundPreference());
   const [isConnected, setIsConnected] = useState(false);
   const [hasConnectedOnce, setHasConnectedOnce] = useState(false);
@@ -194,16 +191,6 @@ export default function App() {
   useEffect(() => {
     selectedFacultyRef.current = selectedFaculty;
   }, [selectedFaculty]);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-    saveThemePreference(theme);
-  }, [theme]);
 
   useEffect(() => {
     const syncOnVisible = () => {
@@ -648,10 +635,6 @@ export default function App() {
     syncSavedTokensToServer(updated);
   };
 
-  const handleToggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
-
   const handleToggleSound = () => {
     setSoundEnabled((prev) => {
       const next = !prev;
@@ -696,131 +679,157 @@ export default function App() {
 
   return (
     <div
-      className={`${
+      className={`relative ${
         inChatWorkspace ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
-      } flex flex-col bg-[#f8fafc] dark:bg-[#0b0f14] text-slate-900 dark:text-slate-100 transition-colors`}
+      } flex flex-col theme-transition`}
+      style={{
+        backgroundColor: 'var(--bg-main)',
+        color: 'var(--text-primary)',
+      }}
     >
-      <Header
-        phase={phase}
-        theme={theme}
-        soundEnabled={soundEnabled}
-        onlineCount={onlineCount}
-        isConnected={isConnected}
-        friendsCount={savedFriends.length}
-        onlineFriendsCount={onlineFriendTokens.size}
-        onToggleTheme={handleToggleTheme}
-        onToggleSound={handleToggleSound}
-        onOpenFriends={() => setFriendsDrawerOpen(true)}
-        onGoHome={handleGoHome}
-      />
+      {/* Ambient Soothing Backdrop: Theme-aware pattern + soft radial gradient orbs */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 overflow-hidden z-0"
+      >
+        <div className="absolute inset-0 ambient-pattern" />
+        <div className="ambient-orb-primary absolute -top-32 -left-28 w-[52vw] max-w-[680px] h-[52vw] max-h-[680px] rounded-full blur-[72px]" />
+        <div className="ambient-orb-secondary absolute -bottom-36 -right-24 w-[54vw] max-w-[720px] h-[54vw] max-h-[720px] rounded-full blur-[86px]" />
+      </div>
 
-      {showReconnectingPill && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed top-[62px] left-1/2 -translate-x-1/2 z-40 pointer-events-auto"
-        >
-          {reconnectFailed ? (
-            <button
-              type="button"
-              onClick={handleManualReconnect}
-              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-rose-400/40 bg-[#0b1917]/90 backdrop-blur-md text-xs font-medium text-rose-200 shadow-lg hover:bg-[#112623] transition-colors whitespace-nowrap"
-            >
-              <WifiOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              <span>Connection lost · Tap to retry</span>
-              <RefreshCw className="w-3 h-3 text-rose-300 shrink-0" />
-            </button>
-          ) : (
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-amber-400/35 bg-[#0b1917]/90 backdrop-blur-md text-xs font-medium text-amber-200 shadow-lg whitespace-nowrap">
-              <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
-              <span>Reconnecting...</span>
-            </div>
-          )}
-        </div>
-      )}
-
-      {statusNotice && (
-        <div className="bg-teal-50 dark:bg-teal-950/60 border-b border-teal-200 dark:border-teal-900/50 px-4 py-2 text-center text-xs text-teal-800 dark:text-teal-200">
-          {statusNotice}
-        </div>
-      )}
-
-      {incomingInvite && phase !== 'chatting' && !timeoutInfo && (
-        <div className="bg-white dark:bg-[#131c26] border-b border-teal-200 dark:border-teal-900/60 px-4 py-2.5">
-          <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-            <span className="font-medium text-slate-800 dark:text-slate-100">
-              {invitedFriendName} wants to reconnect for a chat.
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIncomingInvite(null)}
-                className="min-h-[36px] px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                Ignore
-              </button>
-              <button
-                type="button"
-                onClick={handleAcceptInvite}
-                className="min-h-[36px] px-3.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-xs font-semibold"
-              >
-                Accept &amp; Chat
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {phase === 'landing' && (
-        <LandingView
+      <div className={`relative z-10 flex flex-col flex-1 ${inChatWorkspace ? 'min-h-0' : ''}`}>
+        <Header
+          phase={phase}
+          soundEnabled={soundEnabled}
           onlineCount={onlineCount}
           isConnected={isConnected}
-          hasConnectedOnce={hasConnectedOnce}
-          isSlowColdStart={isSlowColdStart}
-          authStatus={authStatus}
-          emailConfigured={emailConfigured}
-          onVerified={handleVerified}
-          savedFriends={savedFriends}
-          onlineFriendTokens={onlineFriendTokens}
-          timeoutInfo={timeoutInfo}
-          onStartChat={handleStartChat}
-          onReconnectFriend={handleReconnectFriend}
-          onOpenFriendsDrawer={() => setFriendsDrawerOpen(true)}
+          friendsCount={savedFriends.length}
+          onlineFriendsCount={onlineFriendTokens.size}
+          onToggleSound={handleToggleSound}
+          onOpenFriends={() => setFriendsDrawerOpen(true)}
+          onGoHome={handleGoHome}
         />
-      )}
 
-      {phase === 'waiting' && (
-        <WaitingView
-          selectedFaculty={selectedFaculty}
-          onlineCount={onlineCount}
-          reconnectTargetAlias={reconnectTarget?.alias || null}
-          onCancel={handleCancelWaiting}
-        />
-      )}
+        {showReconnectingPill && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed top-[68px] left-1/2 -translate-x-1/2 z-40 pointer-events-auto"
+          >
+            {reconnectFailed ? (
+              <button
+                type="button"
+                onClick={handleManualReconnect}
+                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-rose-400/40 text-xs font-medium text-rose-500 dark:text-rose-200 theme-surface-elevated whitespace-nowrap"
+              >
+                <WifiOff className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 shrink-0" />
+                <span>Connection lost · Tap to retry</span>
+                <RefreshCw className="w-3 h-3 shrink-0" />
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-medium text-amber-600 dark:text-amber-200 theme-surface-elevated whitespace-nowrap">
+                <Loader2 className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300 animate-spin shrink-0" />
+                <span>Reconnecting...</span>
+              </div>
+            )}
+          </div>
+        )}
 
-      {inChatWorkspace && (
-        <ChatView
-          phase={phase}
-          theme={theme}
-          clientId={clientId}
-          partnerFaculty={partnerFaculty}
-          isFriendReconnect={isFriendReconnect}
-          messages={messages}
-          partnerTyping={partnerTyping}
-          endReason={endReason}
-          friendGate={friendGate}
-          onSendMessage={handleSendMessage}
-          onSendIcebreaker={handleSendIcebreaker}
-          onTypingChange={handleTypingChange}
-          onToggleReaction={handleToggleReaction}
-          onSaveFriend={handleSaveFriend}
-          onSkipOrNext={handleSkipOrNext}
-          onReport={handleReport}
-          onBackHome={handleGoHome}
-        />
-      )}
+        {statusNotice && (
+          <div
+            className="backdrop-blur-md border-b px-4 py-2 text-center text-xs theme-transition"
+            style={{
+              backgroundColor: 'var(--surface-card)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--accent)',
+            }}
+          >
+            {statusNotice}
+          </div>
+        )}
 
-      {!inChatWorkspace && <Footer />}
+        {incomingInvite && phase !== 'chatting' && !timeoutInfo && (
+          <div
+            className="backdrop-blur-xl border-b px-4 py-2.5 theme-transition"
+            style={{
+              backgroundColor: 'var(--surface-card)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+              <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                {invitedFriendName} wants to reconnect for a chat.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIncomingInvite(null)}
+                  className="min-h-[36px] px-3 py-1 rounded-xl border text-xs font-medium theme-btn-outline"
+                >
+                  Ignore
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAcceptInvite}
+                  className="min-h-[36px] px-3.5 py-1 rounded-xl text-xs font-semibold theme-btn-primary"
+                >
+                  Accept &amp; Chat
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {phase === 'landing' && (
+          <LandingView
+            onlineCount={onlineCount}
+            isConnected={isConnected}
+            hasConnectedOnce={hasConnectedOnce}
+            isSlowColdStart={isSlowColdStart}
+            authStatus={authStatus}
+            emailConfigured={emailConfigured}
+            onVerified={handleVerified}
+            savedFriends={savedFriends}
+            onlineFriendTokens={onlineFriendTokens}
+            timeoutInfo={timeoutInfo}
+            onStartChat={handleStartChat}
+            onReconnectFriend={handleReconnectFriend}
+            onOpenFriendsDrawer={() => setFriendsDrawerOpen(true)}
+          />
+        )}
+
+        {phase === 'waiting' && (
+          <WaitingView
+            selectedFaculty={selectedFaculty}
+            onlineCount={onlineCount}
+            reconnectTargetAlias={reconnectTarget?.alias || null}
+            onCancel={handleCancelWaiting}
+          />
+        )}
+
+        {inChatWorkspace && (
+          <ChatView
+            phase={phase}
+            clientId={clientId}
+            partnerFaculty={partnerFaculty}
+            isFriendReconnect={isFriendReconnect}
+            messages={messages}
+            partnerTyping={partnerTyping}
+            endReason={endReason}
+            friendGate={friendGate}
+            onSendMessage={handleSendMessage}
+            onSendIcebreaker={handleSendIcebreaker}
+            onTypingChange={handleTypingChange}
+            onToggleReaction={handleToggleReaction}
+            onSaveFriend={handleSaveFriend}
+            onSkipOrNext={handleSkipOrNext}
+            onReport={handleReport}
+            onBackHome={handleGoHome}
+          />
+        )}
+
+        {!inChatWorkspace && <Footer />}
+      </div>
 
       <FriendsDrawer
         open={friendsDrawerOpen}
@@ -836,27 +845,43 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#071412]/78 backdrop-blur-md transition-opacity duration-500 ${
+          className={`fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-md transition-opacity duration-500 ${
             hasConnectedOnce ? 'opacity-0 pointer-events-none' : 'opacity-100'
           }`}
+          style={{ backgroundColor: 'var(--overlay-backdrop)' }}
         >
-          <div className="w-full max-w-sm rounded-2xl border border-teal-400/20 bg-[#0f201e]/85 backdrop-blur-md p-6 sm:p-7 shadow-2xl text-center space-y-4">
+          <div className="w-full max-w-sm rounded-2xl border p-6 sm:p-7 text-center space-y-4 theme-surface-elevated">
             <div className="relative mx-auto w-14 h-14 flex items-center justify-center">
               <span
-                className="absolute inset-0 rounded-full border border-teal-400/25 animate-ping"
-                style={{ animationDuration: '2.2s' }}
+                className="animate-halo-ring absolute inset-0 rounded-full border"
+                style={{ borderColor: 'var(--accent-border)' }}
                 aria-hidden="true"
               />
-              <div className="relative w-12 h-12 rounded-2xl border border-teal-400/30 bg-teal-500/15 flex items-center justify-center">
-                <Loader2 className="w-6 h-6 text-teal-300 animate-spin" />
+              <div
+                className="relative w-12 h-12 rounded-2xl border flex items-center justify-center"
+                style={{
+                  borderColor: 'var(--accent-border)',
+                  backgroundColor: 'var(--accent-soft)',
+                }}
+              >
+                <Loader2
+                  className="w-5 h-5 animate-spin"
+                  style={{ color: 'var(--accent)' }}
+                />
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <h2 className="text-base font-semibold tracking-tight text-slate-100">
+              <h2
+                className="text-base font-semibold tracking-tight"
+                style={{ color: 'var(--text-primary)' }}
+              >
                 MBSTU Strangers
               </h2>
-              <p className="text-xs sm:text-sm text-teal-100/85 leading-relaxed">
+              <p
+                className="text-xs sm:text-sm leading-relaxed"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 {isSlowColdStart
                   ? 'Waking up campus server... this usually takes 30–50 seconds on the first visit.'
                   : 'Connecting to campus server...'}
@@ -864,14 +889,17 @@ export default function App() {
             </div>
 
             <div className="flex items-center justify-center gap-1.5 pt-1" aria-hidden="true">
-              <span className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse" />
               <span
-                className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse"
-                style={{ animationDelay: '0.2s' }}
+                className="typing-dot w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: 'var(--accent)' }}
               />
               <span
-                className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse"
-                style={{ animationDelay: '0.4s' }}
+                className="typing-dot w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: 'var(--accent)', animationDelay: '0.2s' }}
+              />
+              <span
+                className="typing-dot w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: 'var(--accent)', animationDelay: '0.4s' }}
               />
             </div>
           </div>
@@ -882,7 +910,8 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 shadow-lg text-center"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] rounded-2xl border px-4 py-2.5 text-xs sm:text-sm font-medium text-center animate-msg-enter theme-surface-elevated"
+          style={{ color: 'var(--text-primary)' }}
         >
           {toastMessage}
         </div>
