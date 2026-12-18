@@ -63,6 +63,11 @@ export default function App() {
   const [coldStartDismissed, setColdStartDismissed] = useState(false);
   const [reconnectFailed, setReconnectFailed] = useState(false);
   const [onlineCount, setOnlineCount] = useState(0);
+  const [authStatus, setAuthStatus] = useState<'checking' | 'unverified' | 'verified'>(
+    'checking'
+  );
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [emailConfigured, setEmailConfigured] = useState(true);
 
   const [phase, setPhase] = useState<ChatPhase>('landing');
   const selectedFaculty: FacultyTag = 'Any';
@@ -109,7 +114,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (hasConnectedOnce || isConnected) {
+    let active = true;
+    const checkStatus = async () => {
+      try {
+        const res = await fetch('/api/auth/status', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          verified?: boolean;
+          emailConfigured?: boolean;
+          online?: number;
+        };
+        if (!active) return;
+        if (typeof data.emailConfigured === 'boolean') {
+          setEmailConfigured(data.emailConfigured);
+        }
+        if (typeof data.online === 'number' && Number.isFinite(data.online)) {
+          setOnlineCount(data.online);
+        }
+        setAuthStatus(data.verified ? 'verified' : 'unverified');
+      } catch {
+        if (!active) return;
+        setAuthStatus('unverified');
+      }
+    };
+    void checkStatus();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authStatus !== 'verified' || hasConnectedOnce || isConnected) {
       setIsSlowColdStart(false);
       return;
     }
@@ -117,7 +154,7 @@ export default function App() {
       setIsSlowColdStart(true);
     }, 4000);
     return () => clearTimeout(timer);
-  }, [hasConnectedOnce, isConnected]);
+  }, [authStatus, hasConnectedOnce, isConnected]);
 
   useEffect(() => {
     if (!hasConnectedOnce) return;
@@ -190,9 +227,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (authStatus !== 'verified') {
+      socketRef.current = null;
+      setIsConnected(false);
+      return;
+    }
+
     const socket = io({
       transports: ['websocket', 'polling'],
-      auth: { sessionId },
+      withCredentials: true,
+      auth: authToken ? { sessionId, token: authToken } : { sessionId },
       reconnection: true,
       reconnectionAttempts: 10,
       reconnectionDelay: 1000,
@@ -214,6 +258,24 @@ export default function App() {
 
     socket.on('disconnect', () => {
       setIsConnected(false);
+    });
+
+    socket.on('connect_error', (err) => {
+      if (err?.message === 'AUTH_REQUIRED') {
+        setAuthToken(null);
+        setAuthStatus('unverified');
+        setIsConnected(false);
+        setPhase('landing');
+        socket.disconnect();
+      }
+    });
+
+    socket.on('auth:required', () => {
+      setAuthToken(null);
+      setAuthStatus('unverified');
+      setIsConnected(false);
+      setPhase('landing');
+      socket.disconnect();
     });
 
     socket.io.on('reconnect_failed', () => {
@@ -447,7 +509,7 @@ export default function App() {
     return () => {
       socket.disconnect();
     };
-  }, [clientId, sessionId, showToast]);
+  }, [authStatus, authToken, clientId, sessionId, showToast]);
 
   const syncSavedTokensToServer = useCallback((friends: SavedFriend[]) => {
     socketRef.current?.emit('friends:register', {
@@ -456,6 +518,7 @@ export default function App() {
   }, []);
 
   const handleStartChat = () => {
+    if (authStatus !== 'verified') return;
     if (timeoutInfo && timeoutInfo.expiresAt > Date.now()) return;
     setStatusNotice(null);
     setReconnectTarget(null);
@@ -551,6 +614,7 @@ export default function App() {
   };
 
   const handleReconnectFriend = (friend: SavedFriend) => {
+    if (authStatus !== 'verified') return;
     if (timeoutInfo && timeoutInfo.expiresAt > Date.now()) return;
     setStatusNotice(null);
     setReconnectTarget(friend);
@@ -562,6 +626,7 @@ export default function App() {
 
   const handleAcceptInvite = () => {
     if (!incomingInvite) return;
+    if (authStatus !== 'verified') return;
     if (timeoutInfo && timeoutInfo.expiresAt > Date.now()) {
       setIncomingInvite(null);
       return;
@@ -616,9 +681,18 @@ export default function App() {
     socketRef.current?.connect();
   };
 
+  const handleVerified = (token: string) => {
+    setAuthToken(token);
+    setAuthStatus('verified');
+    setHasConnectedOnce(false);
+    setColdStartDismissed(false);
+    showToast('Verified! You can start chatting anonymously.');
+  };
+
   const inChatWorkspace = phase === 'chatting' || phase === 'ended';
-  const showReconnectingPill = hasConnectedOnce && !isConnected;
-  const showColdStartOverlay = !coldStartDismissed;
+  const showReconnectingPill =
+    authStatus === 'verified' && hasConnectedOnce && !isConnected;
+  const showColdStartOverlay = authStatus === 'verified' && !coldStartDismissed;
 
   return (
     <div
@@ -703,6 +777,9 @@ export default function App() {
           isConnected={isConnected}
           hasConnectedOnce={hasConnectedOnce}
           isSlowColdStart={isSlowColdStart}
+          authStatus={authStatus}
+          emailConfigured={emailConfigured}
+          onVerified={handleVerified}
           savedFriends={savedFriends}
           onlineFriendTokens={onlineFriendTokens}
           timeoutInfo={timeoutInfo}

@@ -8,6 +8,24 @@ import { Server, type Socket } from 'socket.io';
 import { Redis } from '@upstash/redis';
 import { createServer as createViteServer } from 'vite';
 import { maskSensitiveContent } from './server/filters.ts';
+import {
+  OTP_MAX_ATTEMPTS,
+  OTP_SEND_COOLDOWN_SECONDS,
+  OTP_TTL_SECONDS,
+  OTP_VERIFY_MAX_PER_IP,
+  OTP_VERIFY_WINDOW_SECONDS,
+  VERIFIED_COOKIE_NAME,
+  buildVerifiedCookieHeader,
+  constantTimeEqualHex,
+  extractBearerToken,
+  generateSixDigitOtp,
+  normalizeMbstuEmail,
+  parseCookieValue,
+  sendOtpEmailViaResend,
+  sha256Salted,
+  signAnonymousJwt,
+  verifyAnonymousJwt,
+} from './server/auth.ts';
 import { pickRandomIcebreaker } from './src/data/icebreakers.ts';
 import {
   FACULTY_TAGS,
@@ -78,6 +96,22 @@ const memoryReports = new Map<string, MemoryReportBucket>();
 const memoryTimeouts = new Map<string, number>();
 
 const FALLBACK_HASH_SALT = crypto.randomBytes(32).toString('hex');
+const FALLBACK_JWT_SECRET = crypto.randomBytes(32).toString('hex');
+
+interface MemoryOtpEntry {
+  otpHash: string;
+  attempts: number;
+  expiresAt: number;
+}
+
+interface MemoryRateBucket {
+  count: number;
+  expiresAt: number;
+}
+
+const memoryOtps = new Map<string, MemoryOtpEntry>();
+const memoryOtpSendRl = new Map<string, number>();
+const memoryOtpVerifyRl = new Map<string, MemoryRateBucket>();
 
 const REDIS_KEYS = {
   totalVisits: 'stats:total_visits',
@@ -605,14 +639,266 @@ function findCompatibleMatchIndex(
 }
 
 async function bootstrap() {
+  const ipSalt =
+    cleanEnvValue(process.env.IP_SALT) ||
+    cleanEnvValue(process.env.ADMIN_SECRET) ||
+    FALLBACK_HASH_SALT;
+  const jwtSecret = cleanEnvValue(process.env.JWT_SECRET) || FALLBACK_JWT_SECRET;
+  const emailApiKey = cleanEnvValue(process.env.EMAIL_API_KEY);
+  const emailFrom =
+    cleanEnvValue(process.env.EMAIL_FROM) || 'MBSTU Strangers <onboarding@resend.dev>';
+
+  const pruneMemoryAuth = () => {
+    const now = Date.now();
+    for (const [k, v] of memoryOtps.entries()) {
+      if (v.expiresAt <= now) memoryOtps.delete(k);
+    }
+    for (const [k, exp] of memoryOtpSendRl.entries()) {
+      if (exp <= now) memoryOtpSendRl.delete(k);
+    }
+    for (const [k, bucket] of memoryOtpVerifyRl.entries()) {
+      if (bucket.expiresAt <= now) memoryOtpVerifyRl.delete(k);
+    }
+  };
+
+  const getReqIpHash = (req: express.Request): string => {
+    const forwardedHeader = req.headers['x-forwarded-for'];
+    const forwardedRaw = Array.isArray(forwardedHeader)
+      ? forwardedHeader[0]
+      : forwardedHeader;
+    const rawIp =
+      (typeof forwardedRaw === 'string' && forwardedRaw.split(',')[0]?.trim()) ||
+      req.socket.remoteAddress ||
+      'unknown';
+    return sha256Salted(rawIp, ipSalt);
+  };
+
+  const getRequestVerifiedStatus = (req: express.Request) => {
+    const bearer = extractBearerToken(req.headers.authorization);
+    const cookieToken = parseCookieValue(req.headers.cookie, VERIFIED_COOKIE_NAME);
+    const candidate = bearer || cookieToken;
+    return verifyAnonymousJwt(candidate, jwtSecret);
+  };
+
+  const checkAndSetSendCooldown = async (
+    key: string
+  ): Promise<{ allowed: boolean; retryAfterSeconds: number }> => {
+    pruneMemoryAuth();
+    const now = Date.now();
+
+    if (redis) {
+      try {
+        const res = await redis.set(key, '1', {
+          nx: true,
+          ex: OTP_SEND_COOLDOWN_SECONDS,
+        });
+        if (res === 'OK') {
+          memoryOtpSendRl.set(key, now + OTP_SEND_COOLDOWN_SECONDS * 1000);
+          return { allowed: true, retryAfterSeconds: 0 };
+        }
+        const ttl = await redis.ttl(key);
+        return {
+          allowed: false,
+          retryAfterSeconds: Math.max(1, Number(ttl) || OTP_SEND_COOLDOWN_SECONDS),
+        };
+      } catch (err) {
+        handleRedisError('otp send cooldown', err);
+      }
+    }
+
+    const existingExp = memoryOtpSendRl.get(key) || 0;
+    if (existingExp > now) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil((existingExp - now) / 1000)),
+      };
+    }
+    memoryOtpSendRl.set(key, now + OTP_SEND_COOLDOWN_SECONDS * 1000);
+    return { allowed: true, retryAfterSeconds: 0 };
+  };
+
+  const clearSendCooldown = async (key: string) => {
+    memoryOtpSendRl.delete(key);
+    if (redis) {
+      try {
+        await redis.del(key);
+      } catch (err) {
+        handleRedisError('otp clear cooldown', err);
+      }
+    }
+  };
+
+  const checkVerifyRateLimit = async (ipHash: string): Promise<boolean> => {
+    pruneMemoryAuth();
+    const rlKey = `otp_verify_rl:${ipHash}`;
+    if (redis) {
+      try {
+        const count = Number(await redis.incr(rlKey)) || 1;
+        if (count === 1) {
+          await redis.expire(rlKey, OTP_VERIFY_WINDOW_SECONDS);
+        }
+        return count <= OTP_VERIFY_MAX_PER_IP;
+      } catch (err) {
+        handleRedisError('otp verify rl', err);
+      }
+    }
+    const now = Date.now();
+    let bucket = memoryOtpVerifyRl.get(rlKey);
+    if (!bucket || bucket.expiresAt <= now) {
+      bucket = { count: 0, expiresAt: now + OTP_VERIFY_WINDOW_SECONDS * 1000 };
+      memoryOtpVerifyRl.set(rlKey, bucket);
+    }
+    bucket.count += 1;
+    return bucket.count <= OTP_VERIFY_MAX_PER_IP;
+  };
+
+  const storeOtpEntry = async (emailHash: string, otpHash: string) => {
+    const key = `otp:${emailHash}`;
+    const entry: MemoryOtpEntry = {
+      otpHash,
+      attempts: 0,
+      expiresAt: Date.now() + OTP_TTL_SECONDS * 1000,
+    };
+    memoryOtps.set(key, entry);
+    if (redis) {
+      try {
+        await redis.set(
+          key,
+          JSON.stringify({ h: otpHash, a: 0 }),
+          { ex: OTP_TTL_SECONDS }
+        );
+      } catch (err) {
+        handleRedisError('otp store', err);
+      }
+    }
+  };
+
+  const loadOtpEntry = async (
+    emailHash: string
+  ): Promise<{ otpHash: string; attempts: number; ttlSeconds: number } | null> => {
+    pruneMemoryAuth();
+    const key = `otp:${emailHash}`;
+    if (redis) {
+      try {
+        const [raw, ttl] = await Promise.all([
+          redis.get<string | { h?: string; a?: number }>(key),
+          redis.ttl(key),
+        ]);
+        if (!raw) return null;
+        const parsed =
+          typeof raw === 'string'
+            ? (JSON.parse(raw) as { h?: string; a?: number })
+            : raw;
+        if (typeof parsed?.h !== 'string') return null;
+        return {
+          otpHash: parsed.h,
+          attempts: Number(parsed.a) || 0,
+          ttlSeconds: Math.max(1, Number(ttl) || OTP_TTL_SECONDS),
+        };
+      } catch (err) {
+        handleRedisError('otp load', err);
+      }
+    }
+    const local = memoryOtps.get(key);
+    if (!local || local.expiresAt <= Date.now()) {
+      memoryOtps.delete(key);
+      return null;
+    }
+    return {
+      otpHash: local.otpHash,
+      attempts: local.attempts,
+      ttlSeconds: Math.max(1, Math.ceil((local.expiresAt - Date.now()) / 1000)),
+    };
+  };
+
+  const deleteOtpEntry = async (emailHash: string) => {
+    const key = `otp:${emailHash}`;
+    memoryOtps.delete(key);
+    if (redis) {
+      try {
+        await redis.del(key);
+      } catch (err) {
+        handleRedisError('otp delete', err);
+      }
+    }
+  };
+
+  const bumpOtpAttempts = async (
+    emailHash: string,
+    otpHash: string,
+    nextAttempts: number,
+    ttlSeconds: number
+  ) => {
+    const key = `otp:${emailHash}`;
+    const existing = memoryOtps.get(key);
+    if (existing) {
+      existing.attempts = nextAttempts;
+    }
+    if (redis) {
+      try {
+        await redis.set(
+          key,
+          JSON.stringify({ h: otpHash, a: nextAttempts }),
+          { ex: Math.max(1, ttlSeconds) }
+        );
+      } catch (err) {
+        handleRedisError('otp bump attempts', err);
+      }
+    }
+  };
+
   const app = express();
+  app.use('/api', express.json({ limit: '16kb' }));
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
     cors: {
-      origin: '*',
+      origin: false,
+    },
+    allowRequest: (req, callback) => {
+      const origin = req.headers.origin;
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      try {
+        const originHost = new URL(origin).host;
+        const forwardedHost = Array.isArray(req.headers['x-forwarded-host'])
+          ? req.headers['x-forwarded-host'][0]
+          : req.headers['x-forwarded-host'];
+        const expectedHost = (forwardedHost || req.headers.host || '').split(',')[0]?.trim();
+        callback(null, !expectedHost || originHost === expectedHost);
+      } catch {
+        callback(null, false);
+      }
     },
     pingInterval: 20000,
     pingTimeout: 15000,
+  });
+
+  io.use((socket, next) => {
+    const authToken =
+      typeof socket.handshake.auth?.token === 'string'
+        ? socket.handshake.auth.token
+        : null;
+    const bearer = extractBearerToken(
+      typeof socket.handshake.headers.authorization === 'string'
+        ? socket.handshake.headers.authorization
+        : undefined
+    );
+    const cookieToken = parseCookieValue(
+      socket.handshake.headers.cookie,
+      VERIFIED_COOKIE_NAME
+    );
+
+    const check = verifyAnonymousJwt(authToken || bearer || cookieToken, jwtSecret);
+    if (!check.valid) {
+      socket.data.verified = false;
+      next(new Error('AUTH_REQUIRED'));
+      return;
+    }
+
+    socket.data.verified = true;
+    next();
   });
 
   if (redis) {
@@ -640,6 +926,137 @@ async function bootstrap() {
       ok: true,
       online: io.of('/').sockets.size,
     });
+  });
+
+  app.get('/api/auth/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const verified = getRequestVerifiedStatus(req);
+    res.json({
+      verified: verified.valid,
+      expiresAt: verified.valid ? verified.expiresAt : null,
+      emailConfigured: emailApiKey.length > 0,
+      online: io.of('/').sockets.size,
+    });
+  });
+
+  app.post('/api/auth/send-otp', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+
+    const normalizedEmail = normalizeMbstuEmail(req.body?.email);
+    if (!normalizedEmail) {
+      res.status(400).json({
+        error: 'Only valid @mbstu.ac.bd student email addresses are allowed.',
+      });
+      return;
+    }
+
+    if (!emailApiKey) {
+      res.status(503).json({
+        error:
+          'Email verification service is not configured yet. Please set EMAIL_API_KEY on the server.',
+      });
+      return;
+    }
+
+    const emailHash = sha256Salted(normalizedEmail, ipSalt);
+    const ipHash = getReqIpHash(req);
+    const emailRlKey = `otp_rl:email:${emailHash}`;
+    const ipRlKey = `otp_rl:ip:${ipHash}`;
+
+    const ipCheck = await checkAndSetSendCooldown(ipRlKey);
+    if (!ipCheck.allowed) {
+      res.status(429).json({
+        error: `Please wait ${ipCheck.retryAfterSeconds}s before requesting another code.`,
+        retryAfterSeconds: ipCheck.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const emailCheck = await checkAndSetSendCooldown(emailRlKey);
+    if (!emailCheck.allowed) {
+      res.status(429).json({
+        error: `Please wait ${emailCheck.retryAfterSeconds}s before requesting another code.`,
+        retryAfterSeconds: emailCheck.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const otp = generateSixDigitOtp();
+    const otpHash = sha256Salted(otp, jwtSecret);
+    await storeOtpEntry(emailHash, otpHash);
+
+    const delivery = await sendOtpEmailViaResend({
+      apiKey: emailApiKey,
+      from: emailFrom,
+      to: normalizedEmail,
+      otp,
+    });
+
+    if (!delivery.ok) {
+      await deleteOtpEntry(emailHash);
+      await clearSendCooldown(emailRlKey);
+      await clearSendCooldown(ipRlKey);
+      res.status(delivery.status).json({ error: delivery.message });
+      return;
+    }
+
+    res.json({ ok: true, expiresInSeconds: OTP_TTL_SECONDS });
+  });
+
+  app.post('/api/auth/verify-otp', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+
+    const ipHash = getReqIpHash(req);
+    const allowedIp = await checkVerifyRateLimit(ipHash);
+    if (!allowedIp) {
+      res.status(429).json({
+        error: 'Too many verification attempts. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    const normalizedEmail = normalizeMbstuEmail(req.body?.email);
+    const rawOtp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    if (!normalizedEmail || !/^\d{6}$/.test(rawOtp)) {
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
+      return;
+    }
+
+    const emailHash = sha256Salted(normalizedEmail, ipSalt);
+    const stored = await loadOtpEntry(emailHash);
+    if (!stored) {
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
+      return;
+    }
+
+    const nextAttempts = stored.attempts + 1;
+    if (nextAttempts > OTP_MAX_ATTEMPTS) {
+      await deleteOtpEntry(emailHash);
+      res.status(429).json({
+        error: 'Too many wrong attempts. Please request a new verification code.',
+      });
+      return;
+    }
+
+    const providedOtpHash = sha256Salted(rawOtp, jwtSecret);
+    if (!constantTimeEqualHex(providedOtpHash, stored.otpHash)) {
+      if (nextAttempts >= OTP_MAX_ATTEMPTS) {
+        await deleteOtpEntry(emailHash);
+        res.status(429).json({
+          error: 'Too many wrong attempts. Please request a new verification code.',
+        });
+        return;
+      }
+      await bumpOtpAttempts(emailHash, stored.otpHash, nextAttempts, stored.ttlSeconds);
+      res.status(400).json({ error: 'Invalid or expired verification code.' });
+      return;
+    }
+
+    // Immediately erase the one-time code and issue an anonymous 14-day JWT ({ verified: true })
+    await deleteOtpEntry(emailHash);
+    const { token, expiresAt } = signAnonymousJwt(jwtSecret);
+    res.setHeader('Set-Cookie', buildVerifiedCookieHeader(token));
+    res.json({ token, expiresAt });
   });
 
   app.get('/admin-stats', async (req, res) => {
@@ -1042,6 +1459,10 @@ async function bootstrap() {
     });
 
     socket.on('queue:join', async (payload: { faculty?: FacultyTag; clientId?: string }) => {
+      if (!socket.data.verified) {
+        socket.emit('auth:required');
+        return;
+      }
       const timeoutStatus = await getTimeoutStatus(clientHash);
       if (timeoutStatus.restricted) {
         removeFromQueue(socket.id);
@@ -1114,6 +1535,10 @@ async function bootstrap() {
         tempId?: string;
         replyTo?: { id?: string; sender?: 'me' | 'stranger'; text?: string };
       }) => {
+        if (!socket.data.verified) {
+          socket.emit('auth:required');
+          return;
+        }
         const roomId = socketToRoom.get(socket.id);
         if (!roomId) return;
         const room = activeRooms.get(roomId);
@@ -1246,6 +1671,10 @@ async function bootstrap() {
     });
 
     socket.on('chat:icebreaker', () => {
+      if (!socket.data.verified) {
+        socket.emit('auth:required');
+        return;
+      }
       const roomId = socketToRoom.get(socket.id);
       if (!roomId) return;
       const room = activeRooms.get(roomId);
@@ -1380,6 +1809,10 @@ async function bootstrap() {
     });
 
     socket.on('friend:reconnect', async (payload: { token?: string; faculty?: FacultyTag }) => {
+      if (!socket.data.verified) {
+        socket.emit('auth:required');
+        return;
+      }
       const timeoutStatus = await getTimeoutStatus(clientHash);
       if (timeoutStatus.restricted) {
         removeFromQueue(socket.id);
@@ -1459,6 +1892,10 @@ async function bootstrap() {
     socket.on(
       'friend:accept_reconnect',
       async (payload: { token?: string; faculty?: FacultyTag }) => {
+        if (!socket.data.verified) {
+          socket.emit('auth:required');
+          return;
+        }
         const timeoutStatus = await getTimeoutStatus(clientHash);
         if (timeoutStatus.restricted) {
           emitTimeoutNotice(

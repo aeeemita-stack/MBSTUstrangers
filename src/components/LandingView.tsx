@@ -1,4 +1,5 @@
 import { ArrowRight, Clock, Lock, MessageSquare, ShieldCheck, UserCheck } from 'lucide-react';
+import { EmailVerificationCard } from './EmailVerificationCard';
 import { PWAInstallBanner } from './PWAInstallBanner';
 import type { ChatTimeoutPayload, SavedFriend } from '../types/chat';
 
@@ -7,6 +8,9 @@ interface LandingViewProps {
   isConnected: boolean;
   hasConnectedOnce?: boolean;
   isSlowColdStart?: boolean;
+  authStatus?: 'checking' | 'unverified' | 'verified';
+  emailConfigured?: boolean;
+  onVerified?: (token: string, expiresAt: number) => void;
   savedFriends: SavedFriend[];
   onlineFriendTokens: Set<string>;
   timeoutInfo?: ChatTimeoutPayload | null;
@@ -20,6 +24,9 @@ export function LandingView({
   isConnected,
   hasConnectedOnce = true,
   isSlowColdStart = false,
+  authStatus = 'verified',
+  emailConfigured = true,
+  onVerified,
   savedFriends,
   onlineFriendTokens,
   timeoutInfo = null,
@@ -28,7 +35,8 @@ export function LandingView({
   onOpenFriendsDrawer,
 }: LandingViewProps) {
   const isTimedOut = Boolean(timeoutInfo && timeoutInfo.remainingMinutes > 0);
-  const showConnectingState = !isConnected && !hasConnectedOnce;
+  const isVerified = authStatus === 'verified';
+  const showConnectingState = isVerified && !isConnected && !hasConnectedOnce;
   return (
     <main className="flex-1 px-4 sm:px-6 py-6 sm:py-10">
       <div className="max-w-5xl mx-auto">
@@ -54,7 +62,9 @@ export function LandingView({
               <span className="inline-flex items-center gap-1.5 font-medium text-teal-700 dark:text-teal-400">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    isConnected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                    isConnected || (!isVerified && onlineCount >= 0)
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500 animate-pulse'
                   }`}
                   aria-hidden="true"
                 />
@@ -75,7 +85,7 @@ export function LandingView({
                 )}
               </span>
               <span aria-hidden="true">·</span>
-              <span>No Login</span>
+              <span>@mbstu.ac.bd Only</span>
               <span aria-hidden="true">·</span>
               <span>Text Only</span>
             </div>
@@ -91,7 +101,16 @@ export function LandingView({
           </div>
 
           <div className="mt-8 pt-5 border-t border-slate-100 dark:border-slate-800">
-            {isTimedOut && timeoutInfo ? (
+            {authStatus === 'checking' ? (
+              <div className="py-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                Checking verification status...
+              </div>
+            ) : !isVerified && onVerified ? (
+              <EmailVerificationCard
+                emailConfigured={emailConfigured}
+                onVerified={onVerified}
+              />
+            ) : isTimedOut && timeoutInfo ? (
               <div
                 role="status"
                 aria-live="polite"
@@ -184,7 +203,7 @@ export function LandingView({
                       <button
                         type="button"
                         onClick={() => onReconnectFriend(friend)}
-                        disabled={!isConnected || isTimedOut}
+                        disabled={!isVerified || !isConnected || isTimedOut}
                         className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         Reconnect
