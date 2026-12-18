@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import nodemailer, { type Transporter } from 'nodemailer';
 
 export const ANON_JWT_TTL_SECONDS = 14 * 24 * 60 * 60; // 14 days
 export const OTP_TTL_SECONDS = 5 * 60; // 5 minutes
@@ -168,33 +167,27 @@ export function buildVerifiedCookieHeader(token: string): string {
   return `${VERIFIED_COOKIE_NAME}=${encodeURIComponent(token)}; Max-Age=${ANON_JWT_TTL_SECONDS}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned`;
 }
 
-let cachedGmailKey: string | null = null;
-let cachedGmailTransporter: Transporter | null = null;
-
-function getGmailTransporter(gmailUser: string, gmailAppPass: string): Transporter {
-  const key = sha256Salted(gmailUser, gmailAppPass);
-  if (cachedGmailTransporter && cachedGmailKey === key) {
-    return cachedGmailTransporter;
+function redactSensitiveText(
+  raw: string,
+  secrets: string[]
+): string {
+  let out = raw;
+  for (const secret of secrets) {
+    if (!secret) continue;
+    const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), '[REDACTED]');
   }
-  cachedGmailTransporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: {
-      user: gmailUser,
-      pass: gmailAppPass,
-    },
-  });
-  cachedGmailKey = key;
-  return cachedGmailTransporter;
+  return out.length > 1000 ? `${out.slice(0, 1000)}...` : out;
 }
 
-export async function sendOtpEmailViaGmail(params: {
-  gmailUser: string;
-  gmailAppPass: string;
+export async function sendOtpEmailViaBrevo(params: {
+  apiKey: string;
+  senderEmail: string;
   to: string;
   otp: string;
 }): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
-  const { gmailUser, gmailAppPass, to, otp } = params;
-  const textBody = [
+  const { apiKey, senderEmail, to, otp } = params;
+  const textContent = [
     'Your MBSTU Stranger verification code is:',
     '',
     `    ${otp}`,
@@ -204,7 +197,7 @@ export async function sendOtpEmailViaGmail(params: {
     'If you did not request this code, you can safely ignore this email.',
   ].join('\n');
 
-  const htmlBody = `<!doctype html>
+  const htmlContent = `<!doctype html>
 <html>
   <body style="margin:0;padding:24px;background:#071412;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f1f5f9;">
     <div style="max-width:420px;margin:0 auto;background:#0f201e;border:1px solid #1e4b45;border-radius:16px;padding:24px;text-align:center;">
@@ -223,21 +216,44 @@ export async function sendOtpEmailViaGmail(params: {
 </html>`;
 
   try {
-    const transporter = getGmailTransporter(gmailUser, gmailAppPass);
-    await transporter.sendMail({
-      from: `"MBSTU Stranger" <${gmailUser}>`,
-      to,
-      subject: 'Your MBSTU Stranger verification code',
-      text: textBody,
-      html: htmlBody,
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: 'MBSTU Stranger', email: senderEmail },
+        to: [{ email: to }],
+        subject: 'Your MBSTU Stranger verification code',
+        textContent,
+        htmlContent,
+      }),
     });
 
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => '');
+      const safeBody = redactSensitiveText(errorBody, [to, otp, apiKey]);
+      console.error('Brevo OTP email failed:', {
+        status: response.status,
+        body: safeBody,
+      });
+      return {
+        ok: false,
+        status: 502,
+        message: 'Could not send verification email right now. Please try again later.',
+      };
+    }
+
     return { ok: true };
-  } catch {
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const safeMsg = redactSensitiveText(rawMsg, [to, otp, apiKey]);
+    console.error('Brevo OTP email request error:', safeMsg);
     return {
       ok: false,
       status: 502,
-      message: 'Could not send verification email right now. Please try again later.',
+      message: 'Could not reach the email delivery service. Please try again shortly.',
     };
   }
 }
