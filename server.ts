@@ -33,15 +33,8 @@ interface RoomState {
   messages: ServerMessagePayload[];
   pairToken: string | null;
   savedBy: Set<string>;
+  reportedBy: Set<string>;
   createdAt: number;
-}
-
-interface ReportRecord {
-  id: string;
-  reportedAt: number;
-  reporterFaculty: FacultyTag;
-  partnerFaculty: FacultyTag;
-  messages: ServerMessagePayload[];
 }
 
 interface PendingReconnectWaiter {
@@ -52,32 +45,58 @@ interface PendingReconnectWaiter {
   createdAt: number;
 }
 
+interface MemoryReportBucket {
+  reporters: Set<string>;
+  expiresAt: number;
+}
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const REPORT_RETENTION_MS = 24 * 60 * 60 * 1000;
-const MAX_REPORT_LOGS = 100;
+const REPORT_WINDOW_SECONDS = 600; // 10 minutes
+const REPORT_THRESHOLD = 3;
+const TIMEOUT_DURATION_SECONDS = 1800; // 30 minutes
+const TIMEOUT_MESSAGE =
+  'You have been temporarily restricted for 30 minutes due to multiple reports.';
+const REPORT_CONFIRM_MESSAGE = 'Stranger reported. Finding someone new...';
 
 const waitingQueue: WaitingEntry[] = [];
 const activeRooms = new Map<string, RoomState>();
 const socketToRoom = new Map<string, string>();
 const socketToClientId = new Map<string, string>();
+const socketToClientHash = new Map<string, string>();
 const socketToFaculty = new Map<string, FacultyTag>();
 const socketSavedTokens = new Map<string, Set<string>>();
 const pendingTokenWaiters = new Map<string, PendingReconnectWaiter>();
-const temporaryReportLogs: ReportRecord[] = [];
 const countedSessions = new Set<string>();
+const memoryReports = new Map<string, MemoryReportBucket>();
+const memoryTimeouts = new Map<string, number>();
 
-const ADMIN_KEY_WITH_HASH = 'NaimmM.MBSTU#';
-const ADMIN_KEY_NO_HASH = 'NaimmM.MBSTU';
+const FALLBACK_HASH_SALT = crypto.randomBytes(32).toString('hex');
 
 const REDIS_KEYS = {
   totalVisits: 'stats:total_visits',
   totalMatches: 'stats:total_matches',
   totalMessages: 'stats:total_messages',
   peakOnline: 'stats:peak_online',
+  totalReports: 'stats:total_reports',
+  totalTimeouts: 'stats:total_timeouts',
 } as const;
+
+const DAILY_STAT_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+
+function getDhakaDateKey(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(date);
+}
+
+function getDailyRedisKeys(dateKey: string) {
+  return {
+    visits: `stats:visits:${dateKey}`,
+    matches: `stats:matches:${dateKey}`,
+    messages: `stats:messages:${dateKey}`,
+  };
+}
 
 function cleanEnvValue(raw?: string): string {
   if (!raw) return '';
@@ -137,35 +156,243 @@ const analytics = {
   totalVisits: 0,
   totalMatches: 0,
   totalMessages: 0,
+  totalReports: 0,
+  totalTimeouts: 0,
   peakOnline: 0,
   startedAt: Date.now(),
 };
 
-function recordVisit() {
-  analytics.totalVisits += 1;
-  if (redis) {
-    void redis.incr(REDIS_KEYS.totalVisits).catch((err) => {
-      handleRedisError('incr total_visits', err);
-    });
+const dailyMemoryStats = new Map<
+  string,
+  { visits: number; matches: number; messages: number }
+>();
+
+function getOrCreateDailyBucket(dateKey: string) {
+  let bucket = dailyMemoryStats.get(dateKey);
+  if (!bucket) {
+    // Keep memory lightweight by retaining only the latest 35 days
+    if (dailyMemoryStats.size > 35) {
+      const sortedKeys = Array.from(dailyMemoryStats.keys()).sort();
+      while (sortedKeys.length > 35) {
+        const oldest = sortedKeys.shift();
+        if (oldest) dailyMemoryStats.delete(oldest);
+      }
+    }
+    bucket = { visits: 0, matches: 0, messages: 0 };
+    dailyMemoryStats.set(dateKey, bucket);
   }
+  return bucket;
+}
+
+function getClientHash(socket: Socket): string {
+  const existing = socketToClientHash.get(socket.id);
+  if (existing) return existing;
+
+  const forwardedHeader = socket.handshake.headers['x-forwarded-for'];
+  const forwardedRaw = Array.isArray(forwardedHeader)
+    ? forwardedHeader[0]
+    : forwardedHeader;
+  const rawIp =
+    (typeof forwardedRaw === 'string' && forwardedRaw.split(',')[0]?.trim()) ||
+    socket.handshake.address ||
+    socket.id;
+
+  const salt = cleanEnvValue(process.env.ADMIN_SECRET) || FALLBACK_HASH_SALT;
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${salt}:${rawIp}`)
+    .digest('hex');
+
+  socketToClientHash.set(socket.id, hash);
+  return hash;
+}
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function incrAllTimeAndDaily(
+  allTimeKey: string,
+  dailyKey: string,
+  context: string
+) {
+  if (!redis) return;
+  const pipeline = redis.pipeline();
+  pipeline.incr(allTimeKey);
+  pipeline.incr(dailyKey);
+  pipeline.expire(dailyKey, DAILY_STAT_TTL_SECONDS);
+  void pipeline.exec().catch((err) => {
+    handleRedisError(`incr ${context}`, err);
+  });
+}
+
+function recordVisit() {
+  const todayKey = getDhakaDateKey();
+  analytics.totalVisits += 1;
+  getOrCreateDailyBucket(todayKey).visits += 1;
+  incrAllTimeAndDaily(
+    REDIS_KEYS.totalVisits,
+    getDailyRedisKeys(todayKey).visits,
+    'visits'
+  );
 }
 
 function recordMatch() {
+  const todayKey = getDhakaDateKey();
   analytics.totalMatches += 1;
+  getOrCreateDailyBucket(todayKey).matches += 1;
+  incrAllTimeAndDaily(
+    REDIS_KEYS.totalMatches,
+    getDailyRedisKeys(todayKey).matches,
+    'matches'
+  );
+}
+
+function recordMessage() {
+  const todayKey = getDhakaDateKey();
+  analytics.totalMessages += 1;
+  getOrCreateDailyBucket(todayKey).messages += 1;
+  incrAllTimeAndDaily(
+    REDIS_KEYS.totalMessages,
+    getDailyRedisKeys(todayKey).messages,
+    'messages'
+  );
+}
+
+function recordReportStat() {
+  analytics.totalReports += 1;
   if (redis) {
-    void redis.incr(REDIS_KEYS.totalMatches).catch((err) => {
-      handleRedisError('incr total_matches', err);
+    void redis.incr(REDIS_KEYS.totalReports).catch((err) => {
+      handleRedisError('incr total_reports', err);
     });
   }
 }
 
-function recordMessage() {
-  analytics.totalMessages += 1;
+function recordTimeoutStat() {
+  analytics.totalTimeouts += 1;
   if (redis) {
-    void redis.incr(REDIS_KEYS.totalMessages).catch((err) => {
-      handleRedisError('incr total_messages', err);
+    void redis.incr(REDIS_KEYS.totalTimeouts).catch((err) => {
+      handleRedisError('incr total_timeouts', err);
     });
   }
+}
+
+function pruneMemoryModeration() {
+  const now = Date.now();
+  for (const [key, bucket] of memoryReports.entries()) {
+    if (bucket.expiresAt <= now) {
+      memoryReports.delete(key);
+    }
+  }
+  for (const [key, expiresAt] of memoryTimeouts.entries()) {
+    if (expiresAt <= now) {
+      memoryTimeouts.delete(key);
+    }
+  }
+}
+
+async function getTimeoutStatus(clientHash: string): Promise<{
+  restricted: boolean;
+  remainingMinutes: number;
+  expiresAt: number;
+}> {
+  pruneMemoryModeration();
+  const timeoutKey = `timeout:${clientHash}`;
+
+  if (redis) {
+    try {
+      const ttl = await redis.ttl(timeoutKey);
+      if (typeof ttl === 'number' && ttl > 0) {
+        const expiresAt = Date.now() + ttl * 1000;
+        memoryTimeouts.set(clientHash, expiresAt);
+        return {
+          restricted: true,
+          remainingMinutes: Math.max(1, Math.ceil(ttl / 60)),
+          expiresAt,
+        };
+      }
+      memoryTimeouts.delete(clientHash);
+      return { restricted: false, remainingMinutes: 0, expiresAt: 0 };
+    } catch (err) {
+      handleRedisError('ttl timeout check', err);
+    }
+  }
+
+  const expiresAt = memoryTimeouts.get(clientHash) || 0;
+  if (expiresAt > Date.now()) {
+    return {
+      restricted: true,
+      remainingMinutes: Math.max(1, Math.ceil((expiresAt - Date.now()) / 60000)),
+      expiresAt,
+    };
+  }
+  memoryTimeouts.delete(clientHash);
+  return { restricted: false, remainingMinutes: 0, expiresAt: 0 };
+}
+
+async function recordUniqueReport(
+  targetHash: string,
+  reporterHash: string
+): Promise<number> {
+  pruneMemoryModeration();
+  const reportKey = `reports:${targetHash}`;
+
+  if (redis) {
+    try {
+      await redis.sadd(reportKey, reporterHash);
+      await redis.expire(reportKey, REPORT_WINDOW_SECONDS);
+      const count = await redis.scard(reportKey);
+      return Number(count) || 1;
+    } catch (err) {
+      handleRedisError('record unique report', err);
+    }
+  }
+
+  const now = Date.now();
+  let bucket = memoryReports.get(targetHash);
+  if (!bucket || bucket.expiresAt <= now) {
+    bucket = {
+      reporters: new Set<string>(),
+      expiresAt: now + REPORT_WINDOW_SECONDS * 1000,
+    };
+    memoryReports.set(targetHash, bucket);
+  }
+  bucket.reporters.add(reporterHash);
+  bucket.expiresAt = now + REPORT_WINDOW_SECONDS * 1000;
+  return bucket.reporters.size;
+}
+
+async function triggerTargetTimeout(targetHash: string): Promise<number> {
+  const expiresAt = Date.now() + TIMEOUT_DURATION_SECONDS * 1000;
+  memoryTimeouts.set(targetHash, expiresAt);
+  memoryReports.delete(targetHash);
+  recordTimeoutStat();
+
+  if (redis) {
+    try {
+      await redis.set(`timeout:${targetHash}`, '1', { ex: TIMEOUT_DURATION_SECONDS });
+      await redis.del(`reports:${targetHash}`);
+    } catch (err) {
+      handleRedisError('set timeout', err);
+    }
+  }
+
+  return expiresAt;
+}
+
+function emitTimeoutNotice(
+  socket: Socket,
+  remainingMinutes: number,
+  expiresAt: number,
+  message = TIMEOUT_MESSAGE
+) {
+  socket.emit('chat_timeout', {
+    message,
+    remainingMinutes: Math.max(1, remainingMinutes),
+    expiresAt,
+  });
 }
 
 let peakSyncInFlight = false;
@@ -212,16 +439,6 @@ function isValidFaculty(value: unknown): value is FacultyTag {
 
 function isValidReaction(value: unknown): value is ReactionEmoji {
   return typeof value === 'string' && (REACTION_EMOJIS as readonly string[]).includes(value);
-}
-
-function pruneExpiredReports() {
-  const cutoff = Date.now() - REPORT_RETENTION_MS;
-  while (temporaryReportLogs.length > 0 && temporaryReportLogs[0].reportedAt < cutoff) {
-    temporaryReportLogs.shift();
-  }
-  while (temporaryReportLogs.length > MAX_REPORT_LOGS) {
-    temporaryReportLogs.shift();
-  }
 }
 
 function removeFromQueue(socketId: string) {
@@ -328,6 +545,7 @@ function createRoom(
     messages: [],
     pairToken: null,
     savedBy: new Set<string>(),
+    reportedBy: new Set<string>(),
     createdAt: Date.now(),
   };
 
@@ -420,24 +638,52 @@ async function bootstrap() {
   });
 
   app.get('/admin-stats', async (req, res) => {
-   const adminKey = (process.env.ADMIN_SECRET || '').trim();
-const providedKey = String(req.query.key || req.headers['x-admin-key'] || '').trim();
-if (!adminKey || providedKey !== adminKey) {
-  res.status(403).type('text/plain').send('Forbidden');
-  return;
-}
+    const adminKey = cleanEnvValue(process.env.ADMIN_SECRET);
+    const providedKey = String(req.query.key || req.headers['x-admin-key'] || '').trim();
+    if (!adminKey || !timingSafeEqualString(providedKey, adminKey)) {
+      res.status(403).type('text/plain').send('Forbidden');
+      return;
+    }
 
     const onlineNow = io.of('/').sockets.size;
+    const todayKey = getDhakaDateKey();
+    const dailyKeys = getDailyRedisKeys(todayKey);
+    const todayBucket = dailyMemoryStats.get(todayKey) || {
+      visits: 0,
+      matches: 0,
+      messages: 0,
+    };
+
     let totalVisits = analytics.totalVisits;
     let totalMatches = analytics.totalMatches;
     let totalMessages = analytics.totalMessages;
+    let todayVisits = todayBucket.visits;
+    let todayMatches = todayBucket.matches;
+    let todayMessages = todayBucket.messages;
+    let totalReports = analytics.totalReports;
+    let totalTimeouts = analytics.totalTimeouts;
     let peakOnline = Math.max(analytics.peakOnline, onlineNow);
     let persistenceLabel = redisFallbackNotice || 'In-memory counters only';
 
     if (redis) {
       try {
-        const [visitsRaw, matchesRaw, messagesRaw, peakRaw] = await redis.mget<
+        const [
+          visitsRaw,
+          matchesRaw,
+          messagesRaw,
+          todayVisitsRaw,
+          todayMatchesRaw,
+          todayMessagesRaw,
+          peakRaw,
+          reportsRaw,
+          timeoutsRaw,
+        ] = await redis.mget<
           [
+            number | string | null,
+            number | string | null,
+            number | string | null,
+            number | string | null,
+            number | string | null,
             number | string | null,
             number | string | null,
             number | string | null,
@@ -447,12 +693,22 @@ if (!adminKey || providedKey !== adminKey) {
           REDIS_KEYS.totalVisits,
           REDIS_KEYS.totalMatches,
           REDIS_KEYS.totalMessages,
-          REDIS_KEYS.peakOnline
+          dailyKeys.visits,
+          dailyKeys.matches,
+          dailyKeys.messages,
+          REDIS_KEYS.peakOnline,
+          REDIS_KEYS.totalReports,
+          REDIS_KEYS.totalTimeouts
         );
 
         totalVisits = Number(visitsRaw) || 0;
         totalMatches = Number(matchesRaw) || 0;
         totalMessages = Number(messagesRaw) || 0;
+        todayVisits = Number(todayVisitsRaw) || 0;
+        todayMatches = Number(todayMatchesRaw) || 0;
+        todayMessages = Number(todayMessagesRaw) || 0;
+        totalReports = Number(reportsRaw) || 0;
+        totalTimeouts = Number(timeoutsRaw) || 0;
 
         const storedPeak = Number(peakRaw) || 0;
         if (onlineNow > storedPeak) {
@@ -462,7 +718,7 @@ if (!adminKey || providedKey !== adminKey) {
           peakOnline = storedPeak;
         }
         analytics.peakOnline = Math.max(analytics.peakOnline, peakOnline);
-        persistenceLabel = 'All-time totals persisted in Upstash Redis';
+        persistenceLabel = 'Persisted in Upstash Redis (daily keys auto-expire in 30d)';
       } catch (err) {
         handleRedisError('/admin-stats fetch', err);
         persistenceLabel = redisFallbackNotice || persistenceLabel;
@@ -473,12 +729,18 @@ if (!adminKey || providedKey !== adminKey) {
     }
 
     const statsPayload = {
+      todayKey,
+      todayVisits,
+      todayMatches,
+      todayMessages,
       totalVisits,
       onlineNow,
       waitingInQueue: waitingQueue.length,
       activeChats: activeRooms.size,
       totalMatches,
       totalMessages,
+      totalReports,
+      totalTimeouts,
       peakOnline,
       uptimeSeconds: Math.floor((Date.now() - analytics.startedAt) / 1000),
       updatedAt: new Date().toISOString(),
@@ -502,12 +764,12 @@ if (!adminKey || providedKey !== adminKey) {
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0b1118;
+      background: #071412;
       color: #f1f5f9;
       min-height: 100dvh;
-      padding: 20px 16px;
+      padding: 20px 16px 32px;
     }
-    .wrap { max-width: 720px; margin: 0 auto; }
+    .wrap { max-width: 780px; margin: 0 auto; }
     .top {
       display: flex;
       flex-wrap: wrap;
@@ -515,19 +777,73 @@ if (!adminKey || providedKey !== adminKey) {
       justify-content: space-between;
       gap: 8px;
       padding-bottom: 16px;
-      margin-bottom: 20px;
-      border-bottom: 1px solid #1e293b;
+      margin-bottom: 22px;
+      border-bottom: 1px solid #16302b;
     }
     h1 { font-size: 18px; font-weight: 700; color: #2dd4bf; }
     .meta { font-size: 12px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #5eead4;
+      margin: 20px 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .section-title span.sub {
+      font-weight: 500;
+      text-transform: none;
+      letter-spacing: 0;
+      color: #94a3b8;
+      font-variant-numeric: tabular-nums;
+    }
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 480px) {
+      .compare-grid { grid-template-columns: 1fr; }
+    }
+    .compare-card {
+      background: rgba(15, 32, 30, 0.85);
+      border: 1px solid rgba(45, 212, 191, 0.18);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .compare-head {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-bottom: 12px;
+      font-weight: 500;
+    }
+    .compare-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      align-items: end;
+    }
+    .metric-col + .metric-col {
+      border-left: 1px solid #1e3531;
+      padding-left: 12px;
+    }
+    .sublabel {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 12px;
     }
     .card {
-      background: #131c26;
-      border: 1px solid #1e293b;
+      background: rgba(15, 32, 30, 0.85);
+      border: 1px solid #1e3531;
       border-radius: 14px;
       padding: 16px;
     }
@@ -540,8 +856,9 @@ if (!adminKey || providedKey !== adminKey) {
       line-height: 1.1;
     }
     .val.accent { color: #2dd4bf; }
+    .val.warn { color: #fbbf24; }
     .foot {
-      margin-top: 20px;
+      margin-top: 22px;
       font-size: 12px;
       color: #64748b;
       display: flex;
@@ -557,25 +874,84 @@ if (!adminKey || providedKey !== adminKey) {
       <h1>MBSTU Strangers · Admin Stats</h1>
       <div class="meta">Auto-refresh: 5s · <span id="updatedAt">${statsPayload.updatedAt}</span></div>
     </div>
+
+    <div class="section-title">
+      <span>Live Now</span>
+    </div>
     <div class="grid">
       <div class="card"><div class="label">Online Now</div><div class="val accent" id="onlineNow">${statsPayload.onlineNow}</div></div>
       <div class="card"><div class="label">Peak Online</div><div class="val" id="peakOnline">${statsPayload.peakOnline}</div></div>
       <div class="card"><div class="label">Waiting in Queue</div><div class="val" id="waitingInQueue">${statsPayload.waitingInQueue}</div></div>
       <div class="card"><div class="label">Active Chats</div><div class="val" id="activeChats">${statsPayload.activeChats}</div></div>
-      <div class="card"><div class="label">Total Visits</div><div class="val" id="totalVisits">${statsPayload.totalVisits}</div></div>
-      <div class="card"><div class="label">Total Matches</div><div class="val" id="totalMatches">${statsPayload.totalMatches}</div></div>
-      <div class="card"><div class="label">Total Messages</div><div class="val" id="totalMessages">${statsPayload.totalMessages}</div></div>
+    </div>
+
+    <div class="section-title">
+      <span>Daily vs. All-Time</span>
+      <span class="sub">BD Date (UTC+6): <strong id="todayKey">${statsPayload.todayKey}</strong></span>
+    </div>
+    <div class="compare-grid">
+      <div class="compare-card" style="grid-column: 1 / -1;">
+        <div class="compare-head">Visits</div>
+        <div class="compare-row">
+          <div class="metric-col">
+            <div class="sublabel">Today's Visits (BD Time)</div>
+            <div class="val accent" id="todayVisits">${statsPayload.todayVisits}</div>
+          </div>
+          <div class="metric-col">
+            <div class="sublabel">All-Time Visits</div>
+            <div class="val" id="totalVisits">${statsPayload.totalVisits}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="compare-card">
+        <div class="compare-head">Matches</div>
+        <div class="compare-row">
+          <div class="metric-col">
+            <div class="sublabel">Today (BD)</div>
+            <div class="val accent" id="todayMatches">${statsPayload.todayMatches}</div>
+          </div>
+          <div class="metric-col">
+            <div class="sublabel">All-Time</div>
+            <div class="val" id="totalMatches">${statsPayload.totalMatches}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="compare-card">
+        <div class="compare-head">Messages</div>
+        <div class="compare-row">
+          <div class="metric-col">
+            <div class="sublabel">Today (BD)</div>
+            <div class="val accent" id="todayMessages">${statsPayload.todayMessages}</div>
+          </div>
+          <div class="metric-col">
+            <div class="sublabel">All-Time</div>
+            <div class="val" id="totalMessages">${statsPayload.totalMessages}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title">
+      <span>Moderation &amp; Server</span>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="label">Total Reports</div><div class="val warn" id="totalReports">${statsPayload.totalReports}</div></div>
+      <div class="card"><div class="label">Total Timeouts</div><div class="val warn" id="totalTimeouts">${statsPayload.totalTimeouts}</div></div>
       <div class="card"><div class="label">Uptime (sec)</div><div class="val" id="uptimeSeconds">${statsPayload.uptimeSeconds}</div></div>
     </div>
+
     <div class="foot">
-      <span>${persistenceLabel} · Live rooms in memory · No private chat data stored</span>
+      <span>${persistenceLabel} · Live rooms in memory · No private chat data or raw IPs stored</span>
     </div>
   </div>
   <script>
     (function () {
-      var keys = ['onlineNow','peakOnline','waitingInQueue','activeChats','totalVisits','totalMatches','totalMessages','uptimeSeconds','updatedAt'];
+      var keys = ['todayKey','todayVisits','todayMatches','todayMessages','onlineNow','peakOnline','waitingInQueue','activeChats','totalVisits','totalMatches','totalMessages','totalReports','totalTimeouts','uptimeSeconds','updatedAt'];
+      var currentKey = new URLSearchParams(window.location.search).get('key') || '';
       setInterval(function () {
-        fetch('/admin-stats?key=' + encodeURIComponent('NaimmM.MBSTU#') + '&format=json', { cache: 'no-store' })
+        fetch('/admin-stats?key=' + encodeURIComponent(currentKey) + '&format=json', { cache: 'no-store' })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
             if (!data) return;
@@ -593,6 +969,19 @@ if (!adminKey || providedKey !== adminKey) {
   });
 
   io.on('connection', (socket) => {
+    const clientHash = getClientHash(socket);
+
+    void getTimeoutStatus(clientHash).then((status) => {
+      if (status.restricted && socket.connected) {
+        emitTimeoutNotice(
+          socket,
+          status.remainingMinutes,
+          status.expiresAt,
+          `You are temporarily restricted for ${status.remainingMinutes} more minute${status.remainingMinutes === 1 ? '' : 's'} due to multiple reports.`
+        );
+      }
+    });
+
     const sessionId =
       typeof socket.handshake.auth?.sessionId === 'string'
         ? socket.handshake.auth.sessionId.slice(0, 64)
@@ -647,7 +1036,22 @@ if (!adminKey || providedKey !== adminKey) {
       }
     });
 
-    socket.on('queue:join', (payload: { faculty?: FacultyTag; clientId?: string }) => {
+    socket.on('queue:join', async (payload: { faculty?: FacultyTag; clientId?: string }) => {
+      const timeoutStatus = await getTimeoutStatus(clientHash);
+      if (timeoutStatus.restricted) {
+        removeFromQueue(socket.id);
+        clearPendingTokenWaitersForSocket(socket.id);
+        emitTimeoutNotice(
+          socket,
+          timeoutStatus.remainingMinutes,
+          timeoutStatus.expiresAt,
+          `You are temporarily restricted for ${timeoutStatus.remainingMinutes} more minute${timeoutStatus.remainingMinutes === 1 ? '' : 's'} due to multiple reports.`
+        );
+        return;
+      }
+
+      if (!socket.connected) return;
+
       const faculty: FacultyTag = isValidFaculty(payload?.faculty) ? payload.faculty : 'Any';
       const clientId =
         typeof payload?.clientId === 'string' && payload.clientId.length >= 6
@@ -938,7 +1342,22 @@ if (!adminKey || providedKey !== adminKey) {
       broadcastFriendPresence(io);
     });
 
-    socket.on('friend:reconnect', (payload: { token?: string; faculty?: FacultyTag }) => {
+    socket.on('friend:reconnect', async (payload: { token?: string; faculty?: FacultyTag }) => {
+      const timeoutStatus = await getTimeoutStatus(clientHash);
+      if (timeoutStatus.restricted) {
+        removeFromQueue(socket.id);
+        clearPendingTokenWaitersForSocket(socket.id);
+        emitTimeoutNotice(
+          socket,
+          timeoutStatus.remainingMinutes,
+          timeoutStatus.expiresAt,
+          `You are temporarily restricted for ${timeoutStatus.remainingMinutes} more minute${timeoutStatus.remainingMinutes === 1 ? '' : 's'} due to multiple reports.`
+        );
+        return;
+      }
+
+      if (!socket.connected) return;
+
       const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
       if (!token) return;
       const myFaculty: FacultyTag = isValidFaculty(payload?.faculty) ? payload.faculty : 'Any';
@@ -1000,14 +1419,29 @@ if (!adminKey || providedKey !== adminKey) {
       socket.emit('friend:reconnect_waiting', { token, friendOnline: pinged });
     });
 
-    socket.on('friend:accept_reconnect', (payload: { token?: string; faculty?: FacultyTag }) => {
-      const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
-      if (!token) return;
-      const waiter = pendingTokenWaiters.get(token);
-      if (!waiter || waiter.socketId === socket.id) {
-        socket.emit('friend:reconnect_expired', { token });
-        return;
-      }
+    socket.on(
+      'friend:accept_reconnect',
+      async (payload: { token?: string; faculty?: FacultyTag }) => {
+        const timeoutStatus = await getTimeoutStatus(clientHash);
+        if (timeoutStatus.restricted) {
+          emitTimeoutNotice(
+            socket,
+            timeoutStatus.remainingMinutes,
+            timeoutStatus.expiresAt,
+            `You are temporarily restricted for ${timeoutStatus.remainingMinutes} more minute${timeoutStatus.remainingMinutes === 1 ? '' : 's'} due to multiple reports.`
+          );
+          return;
+        }
+
+        if (!socket.connected) return;
+
+        const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
+        if (!token) return;
+        const waiter = pendingTokenWaiters.get(token);
+        if (!waiter || waiter.socketId === socket.id) {
+          socket.emit('friend:reconnect_expired', { token });
+          return;
+        }
 
       const waiterSocket = io.sockets.sockets.get(waiter.socketId);
       pendingTokenWaiters.delete(token);
@@ -1054,25 +1488,56 @@ if (!adminKey || providedKey !== adminKey) {
       }
     });
 
-    socket.on('chat:report', () => {
+    const handleReportStranger = async () => {
       const roomId = socketToRoom.get(socket.id);
       if (!roomId) return;
       const room = activeRooms.get(roomId);
       if (!room) return;
 
+      // Allow reporting a matched partner at most once per match
+      if (room.reportedBy.has(socket.id)) return;
+      room.reportedBy.add(socket.id);
+
       const [u1, u2] = room.users;
       const partnerId = u1 === socket.id ? u2 : u1;
+      const partnerSocket = io.sockets.sockets.get(partnerId);
+      const targetHash = partnerSocket
+        ? getClientHash(partnerSocket)
+        : socketToClientHash.get(partnerId) || room.clientIds[partnerId] || partnerId;
 
-      pruneExpiredReports();
-      temporaryReportLogs.push({
-        id: crypto.randomUUID(),
-        reportedAt: Date.now(),
-        reporterFaculty: room.faculties[socket.id] || 'Any',
-        partnerFaculty: room.faculties[partnerId] || 'Any',
-        messages: room.messages.slice(-20).map((m) => ({ ...m })),
-      });
+      recordReportStat();
+      const uniqueReportCount = await recordUniqueReport(targetHash, clientHash);
+      const shouldTimeout = uniqueReportCount >= REPORT_THRESHOLD;
 
-      destroyRoom(io, roomId, socket.id, 'reported_by_self', 'reported_by_partner');
+      let timeoutExpiresAt = 0;
+      if (shouldTimeout) {
+        timeoutExpiresAt = await triggerTargetTimeout(targetHash);
+      }
+
+      // Immediately end the match without persisting any messages or raw IPs
+      destroyRoom(
+        io,
+        roomId,
+        socket.id,
+        'reported_by_self',
+        shouldTimeout ? 'restricted' : 'reported_by_partner'
+      );
+
+      socket.emit('report_confirmed', { message: REPORT_CONFIRM_MESSAGE });
+
+      if (shouldTimeout && partnerSocket && partnerSocket.connected) {
+        removeFromQueue(partnerSocket.id);
+        clearPendingTokenWaitersForSocket(partnerSocket.id);
+        emitTimeoutNotice(partnerSocket, 30, timeoutExpiresAt, TIMEOUT_MESSAGE);
+      }
+    };
+
+    socket.on('report_stranger', () => {
+      void handleReportStranger();
+    });
+
+    socket.on('chat:report', () => {
+      void handleReportStranger();
     });
 
     socket.on('disconnect', () => {
@@ -1080,6 +1545,7 @@ if (!adminKey || providedKey !== adminKey) {
       clearPendingTokenWaitersForSocket(socket.id);
       socketSavedTokens.delete(socket.id);
       socketToClientId.delete(socket.id);
+      socketToClientHash.delete(socket.id);
       socketToFaculty.delete(socket.id);
 
       const roomId = socketToRoom.get(socket.id);

@@ -77,6 +77,16 @@ export interface FriendReconnectInvite {
   faculty: FacultyTag;
 }
 
+export interface ChatTimeoutPayload {
+  message: string;
+  remainingMinutes: number;
+  expiresAt: number;
+}
+
+export interface ReportConfirmedPayload {
+  message: string;
+}
+
 export type ChatPhase = 'landing' | 'waiting' | 'chatting' | 'ended';
 
 export type EndReason =
@@ -85,4 +95,5 @@ export type EndReason =
   | 'self_skipped'
   | 'reported_by_self'
   | 'reported_by_partner'
+  | 'restricted'
   | 'disconnected';

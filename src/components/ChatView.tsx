@@ -11,6 +11,7 @@ import {
   SkipForward,
   SmilePlus,
   UserPlus,
+  UserX,
   X,
 } from 'lucide-react';
 import { MBSTU_ICEBREAKERS } from '../data/icebreakers';
@@ -68,9 +69,11 @@ function describeEndReason(reason: EndReason | null): string {
     case 'self_skipped':
       return 'You ended this conversation.';
     case 'reported_by_self':
-      return 'Reported & disconnected. The last 20 messages were temporarily logged for review.';
+      return 'Stranger reported. Finding someone new...';
     case 'reported_by_partner':
       return 'Chat ended by safety report.';
+    case 'restricted':
+      return 'You have been temporarily restricted for 30 minutes due to multiple reports.';
     case 'disconnected':
       return 'Connection closed.';
     default:
@@ -413,6 +416,7 @@ export function ChatView({
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [openPickerId, setOpenPickerId] = useState<string | null>(null);
   const [showAddFriendModal, setShowAddFriendModal] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
   const [friendAlias, setFriendAlias] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -444,7 +448,21 @@ export function ChatView({
     if (phase !== 'chatting' || messages.length === 0) {
       setReplyingTo(null);
     }
+    if (phase !== 'chatting') {
+      setShowReportModal(false);
+    }
   }, [phase, messages.length]);
+
+  useEffect(() => {
+    if (!showReportModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowReportModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showReportModal]);
 
   useEffect(() => {
     return () => {
@@ -615,12 +633,12 @@ export function ChatView({
           {phase === 'chatting' && (
             <button
               type="button"
-              onClick={onReport}
-              className="min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-xs font-medium text-rose-700 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
-              title="Report user, disconnect, and log last 20 messages"
+              onClick={() => setShowReportModal(true)}
+              className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:border-rose-300 dark:hover:border-rose-800/80 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 inline-flex items-center justify-center transition-colors shrink-0"
+              aria-label="Report stranger"
+              title="Report stranger"
             >
-              <Flag className="w-3.5 h-3.5" />
-              <span>Report</span>
+              <Flag className="w-4 h-4" />
             </button>
           )}
 
@@ -707,31 +725,44 @@ export function ChatView({
           </div>
         )}
 
+        {phase === 'ended' && (
+          <div className="pt-2 pb-1">
+            <div
+              role="status"
+              aria-live="polite"
+              className="max-w-sm mx-auto rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/95 dark:bg-[#131c26]/95 px-5 py-4 text-center space-y-3 shadow-xs"
+            >
+              <div className="w-9 h-9 mx-auto rounded-xl bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center">
+                <UserX className="w-4 h-4" />
+              </div>
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                {describeEndReason(endReason)}
+              </p>
+              <button
+                type="button"
+                onClick={onSkipOrNext}
+                className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <SkipForward className="w-4 h-4" />
+                <span>Find New Stranger</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <div ref={listEndRef} />
       </div>
 
-      {/* Ended Banner OR Reply Preview + Message Composer */}
+      {/* Ended Bar OR Reply Preview + Message Composer */}
       {phase === 'ended' ? (
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131c26] space-y-3">
-          <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 text-center">
-            {describeEndReason(endReason)}
-          </p>
+        <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131c26]">
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={onSkipOrNext}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-            >
-              <SkipForward className="w-4 h-4" />
-              <span>Find Next Stranger</span>
-            </button>
-
             {messages.length > 0 && (
               <button
                 type="button"
                 onClick={handleExportPng}
                 disabled={isExporting}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
               >
                 <Camera className="w-4 h-4" />
                 <span>{exportNotice || 'Save Chat PNG'}</span>
@@ -741,7 +772,7 @@ export function ChatView({
             <button
               type="button"
               onClick={onBackHome}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-2 transition-colors"
             >
               <Home className="w-4 h-4" />
               <span>Home</span>
@@ -852,6 +883,60 @@ export function ChatView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Report Confirmation Modal */}
+      {showReportModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="report-modal-title"
+          onClick={() => setShowReportModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-white/85 dark:bg-slate-900/80 backdrop-blur-md p-6 shadow-xl space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200/80 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <Flag className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3
+                  id="report-modal-title"
+                  className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug"
+                >
+                  Report this stranger for abusive behavior or spam?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
+                  You will be skipped to a new match immediately. No chat messages or
+                  screenshots are stored.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/70 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReportModal(false);
+                  onReport();
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400 text-white dark:text-slate-950 text-sm font-semibold transition-colors"
+              >
+                Report &amp; Skip
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

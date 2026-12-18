@@ -1,11 +1,14 @@
-import { ArrowRight, Lock, MessageSquare, ShieldCheck, UserCheck } from 'lucide-react';
-import type { SavedFriend } from '../types/chat';
+import { ArrowRight, Clock, Lock, MessageSquare, ShieldCheck, UserCheck } from 'lucide-react';
+import type { ChatTimeoutPayload, SavedFriend } from '../types/chat';
 
 interface LandingViewProps {
   onlineCount: number;
   isConnected: boolean;
+  hasConnectedOnce?: boolean;
+  isSlowColdStart?: boolean;
   savedFriends: SavedFriend[];
   onlineFriendTokens: Set<string>;
+  timeoutInfo?: ChatTimeoutPayload | null;
   onStartChat: () => void;
   onReconnectFriend: (friend: SavedFriend) => void;
   onOpenFriendsDrawer: () => void;
@@ -14,12 +17,17 @@ interface LandingViewProps {
 export function LandingView({
   onlineCount,
   isConnected,
+  hasConnectedOnce = true,
+  isSlowColdStart = false,
   savedFriends,
   onlineFriendTokens,
+  timeoutInfo = null,
   onStartChat,
   onReconnectFriend,
   onOpenFriendsDrawer,
 }: LandingViewProps) {
+  const isTimedOut = Boolean(timeoutInfo && timeoutInfo.remainingMinutes > 0);
+  const showConnectingState = !isConnected && !hasConnectedOnce;
   return (
     <main className="flex-1 px-4 sm:px-6 py-6 sm:py-10">
       <div className="max-w-5xl mx-auto">
@@ -43,14 +51,25 @@ export function LandingView({
               <span className="inline-flex items-center gap-1.5 font-medium text-teal-700 dark:text-teal-400">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    isConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                    isConnected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
                   }`}
                   aria-hidden="true"
                 />
-                <span key={onlineCount} className="inline-block font-mono-num animate-count-pop">
-                  {onlineCount}
-                </span>
-                <span>Students Online</span>
+                {showConnectingState ? (
+                  <span>
+                    {isSlowColdStart ? 'Waking server...' : 'Connecting...'}
+                  </span>
+                ) : (
+                  <>
+                    <span
+                      key={onlineCount}
+                      className="inline-block font-mono-num animate-count-pop"
+                    >
+                      {onlineCount}
+                    </span>
+                    <span>Students Online</span>
+                  </>
+                )}
               </span>
               <span aria-hidden="true">·</span>
               <span>No Login</span>
@@ -68,19 +87,40 @@ export function LandingView({
             </p>
           </div>
 
-          <div className="mt-8 pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Phone numbers, emails, links, and abusive words are automatically masked.
-            </p>
-            <button
-              type="button"
-              onClick={onStartChat}
-              disabled={!isConnected}
-              className="min-h-[48px] px-6 py-3 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
-            >
-              <span>{isConnected ? 'Start Chat' : 'Connecting...'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+          <div className="mt-8 pt-5 border-t border-slate-100 dark:border-slate-800">
+            {isTimedOut && timeoutInfo ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3.5 flex items-start gap-3"
+              >
+                <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-amber-900 dark:text-amber-200 leading-snug">
+                    {timeoutInfo.message}
+                  </p>
+                  <p className="text-xs text-amber-700/90 dark:text-amber-300/90 mt-1 font-mono-num">
+                    Try again in {timeoutInfo.remainingMinutes}{' '}
+                    {timeoutInfo.remainingMinutes === 1 ? 'minute' : 'minutes'}.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Phone numbers, emails, links, and abusive words are automatically masked.
+                </p>
+                <button
+                  type="button"
+                  onClick={onStartChat}
+                  disabled={!isConnected}
+                  className="min-h-[48px] px-6 py-3 rounded-xl bg-teal-700 hover:bg-teal-800 dark:bg-teal-500 dark:hover:bg-teal-400 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                >
+                  <span>{isConnected ? 'Start Chat' : 'Connecting...'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
@@ -141,8 +181,8 @@ export function LandingView({
                       <button
                         type="button"
                         onClick={() => onReconnectFriend(friend)}
-                        disabled={!isConnected}
-                        className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                        disabled={!isConnected || isTimedOut}
+                        className="min-h-[40px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         Reconnect
                       </button>

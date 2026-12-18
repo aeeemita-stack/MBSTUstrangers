@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, RefreshCw, WifiOff } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';
 import { ChatView } from './components/ChatView';
 import { Footer } from './components/Footer';
@@ -9,6 +10,7 @@ import { WaitingView } from './components/WaitingView';
 import type {
   ChatMessage,
   ChatPhase,
+  ChatTimeoutPayload,
   EndReason,
   FacultyTag,
   FriendGateState,
@@ -16,6 +18,7 @@ import type {
   MatchFoundPayload,
   ReactionEmoji,
   ReplyContext,
+  ReportConfirmedPayload,
   SavedFriend,
   ServerMessagePayload,
 } from './types/chat';
@@ -54,7 +57,11 @@ export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => loadThemePreference());
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadSoundPreference());
   const [isConnected, setIsConnected] = useState(false);
-  const [onlineCount, setOnlineCount] = useState(1);
+  const [hasConnectedOnce, setHasConnectedOnce] = useState(false);
+  const [isSlowColdStart, setIsSlowColdStart] = useState(false);
+  const [coldStartDismissed, setColdStartDismissed] = useState(false);
+  const [reconnectFailed, setReconnectFailed] = useState(false);
+  const [onlineCount, setOnlineCount] = useState(0);
 
   const [phase, setPhase] = useState<ChatPhase>('landing');
   const selectedFaculty: FacultyTag = 'Any';
@@ -72,11 +79,71 @@ export default function App() {
   const [reconnectTarget, setReconnectTarget] = useState<SavedFriend | null>(null);
   const [incomingInvite, setIncomingInvite] = useState<FriendReconnectInvite | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [timeoutInfo, setTimeoutInfo] = useState<ChatTimeoutPayload | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
   const selectedFacultyRef = useRef(selectedFaculty);
   const phaseRef = useRef<ChatPhase>(phase);
+  const timeoutInfoRef = useRef<ChatTimeoutPayload | null>(timeoutInfo);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    timeoutInfoRef.current = timeoutInfo;
+  }, [timeoutInfo]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (hasConnectedOnce || isConnected) {
+      setIsSlowColdStart(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setIsSlowColdStart(true);
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [hasConnectedOnce, isConnected]);
+
+  useEffect(() => {
+    if (!hasConnectedOnce) return;
+    const fadeTimer = setTimeout(() => {
+      setColdStartDismissed(true);
+    }, 500);
+    return () => clearTimeout(fadeTimer);
+  }, [hasConnectedOnce]);
+
+  useEffect(() => {
+    if (!timeoutInfo) return;
+    const syncRemaining = () => {
+      const msLeft = timeoutInfo.expiresAt - Date.now();
+      if (msLeft <= 0) {
+        setTimeoutInfo(null);
+        return;
+      }
+      const nextMinutes = Math.max(1, Math.ceil(msLeft / 60_000));
+      setTimeoutInfo((prev) => {
+        if (!prev || prev.remainingMinutes === nextMinutes) return prev;
+        return { ...prev, remainingMinutes: nextMinutes };
+      });
+    };
+    syncRemaining();
+    const timer = setInterval(syncRemaining, 15_000);
+    return () => clearInterval(timer);
+  }, [timeoutInfo?.expiresAt]);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -125,11 +192,17 @@ export default function App() {
     const socket = io({
       transports: ['websocket', 'polling'],
       auth: { sessionId },
+      reconnection: true,
+      reconnectionAttempts: 10,
+      reconnectionDelay: 1000,
     });
     socketRef.current = socket;
 
     socket.on('connect', () => {
       setIsConnected(true);
+      setHasConnectedOnce(true);
+      setIsSlowColdStart(false);
+      setReconnectFailed(false);
       const currentFriends = loadSavedFriends();
       socket.emit('client:hello', {
         clientId,
@@ -140,6 +213,14 @@ export default function App() {
 
     socket.on('disconnect', () => {
       setIsConnected(false);
+    });
+
+    socket.io.on('reconnect_failed', () => {
+      setReconnectFailed(true);
+    });
+
+    socket.io.on('reconnect_attempt', () => {
+      setReconnectFailed(false);
     });
 
     socket.on('online_count', (count: number) => {
@@ -310,10 +391,49 @@ export default function App() {
       setPhase((current) => (current === 'chatting' ? 'ended' : current));
     });
 
+    socket.on('chat_timeout', (payload: ChatTimeoutPayload) => {
+      const remainingMinutes =
+        typeof payload?.remainingMinutes === 'number' && payload.remainingMinutes > 0
+          ? payload.remainingMinutes
+          : 30;
+      const expiresAt =
+        typeof payload?.expiresAt === 'number' && payload.expiresAt > Date.now()
+          ? payload.expiresAt
+          : Date.now() + remainingMinutes * 60_000;
+      const message =
+        payload?.message ||
+        'You have been temporarily restricted for 30 minutes due to multiple reports.';
+
+      setPartnerTyping(false);
+      setReconnectTarget(null);
+      setIncomingInvite(null);
+      setStatusNotice(null);
+      setTimeoutInfo({ message, remainingMinutes, expiresAt });
+      setEndReason('restricted');
+      if (phaseRef.current === 'chatting' || phaseRef.current === 'waiting') {
+        showToast(message);
+      }
+      setPhase('landing');
+    });
+
+    socket.on('report_confirmed', (payload: ReportConfirmedPayload) => {
+      const message = payload?.message || 'Stranger reported. Finding someone new...';
+      showToast(message);
+      if (!timeoutInfoRef.current || timeoutInfoRef.current.expiresAt <= Date.now()) {
+        setPartnerTyping(false);
+        setReconnectTarget(null);
+        setStatusNotice(null);
+        socket.emit('queue:join', {
+          faculty: selectedFacultyRef.current,
+          clientId,
+        });
+      }
+    });
+
     return () => {
       socket.disconnect();
     };
-  }, [clientId, sessionId]);
+  }, [clientId, sessionId, showToast]);
 
   const syncSavedTokensToServer = useCallback((friends: SavedFriend[]) => {
     socketRef.current?.emit('friends:register', {
@@ -322,6 +442,7 @@ export default function App() {
   }, []);
 
   const handleStartChat = () => {
+    if (timeoutInfo && timeoutInfo.expiresAt > Date.now()) return;
     setStatusNotice(null);
     setReconnectTarget(null);
     socketRef.current?.emit('queue:join', {
@@ -388,6 +509,10 @@ export default function App() {
   };
 
   const handleSkipOrNext = () => {
+    if (timeoutInfo && timeoutInfo.expiresAt > Date.now()) {
+      setPhase('landing');
+      return;
+    }
     setStatusNotice(null);
     setReconnectTarget(null);
     if (phase === 'chatting') {
@@ -400,10 +525,11 @@ export default function App() {
   };
 
   const handleReport = () => {
-    socketRef.current?.emit('chat:report');
+    socketRef.current?.emit('report_stranger');
   };
 
   const handleReconnectFriend = (friend: SavedFriend) => {
+    if (timeoutInfo && timeoutInfo.expiresAt > Date.now()) return;
     setStatusNotice(null);
     setReconnectTarget(friend);
     socketRef.current?.emit('friend:reconnect', {
@@ -414,6 +540,10 @@ export default function App() {
 
   const handleAcceptInvite = () => {
     if (!incomingInvite) return;
+    if (timeoutInfo && timeoutInfo.expiresAt > Date.now()) {
+      setIncomingInvite(null);
+      return;
+    }
     socketRef.current?.emit('friend:accept_reconnect', {
       token: incomingInvite.token,
       faculty: selectedFaculty,
@@ -459,7 +589,14 @@ export default function App() {
     );
   }, [incomingInvite, savedFriends]);
 
+  const handleManualReconnect = () => {
+    setReconnectFailed(false);
+    socketRef.current?.connect();
+  };
+
   const inChatWorkspace = phase === 'chatting' || phase === 'ended';
+  const showReconnectingPill = hasConnectedOnce && !isConnected;
+  const showColdStartOverlay = !coldStartDismissed;
 
   return (
     <div
@@ -481,13 +618,38 @@ export default function App() {
         onGoHome={handleGoHome}
       />
 
+      {showReconnectingPill && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-[62px] left-1/2 -translate-x-1/2 z-40 pointer-events-auto"
+        >
+          {reconnectFailed ? (
+            <button
+              type="button"
+              onClick={handleManualReconnect}
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-rose-400/40 bg-[#0b1917]/90 backdrop-blur-md text-xs font-medium text-rose-200 shadow-lg hover:bg-[#112623] transition-colors whitespace-nowrap"
+            >
+              <WifiOff className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+              <span>Connection lost · Tap to retry</span>
+              <RefreshCw className="w-3 h-3 text-rose-300 shrink-0" />
+            </button>
+          ) : (
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-amber-400/35 bg-[#0b1917]/90 backdrop-blur-md text-xs font-medium text-amber-200 shadow-lg whitespace-nowrap">
+              <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+              <span>Reconnecting...</span>
+            </div>
+          )}
+        </div>
+      )}
+
       {statusNotice && (
         <div className="bg-teal-50 dark:bg-teal-950/60 border-b border-teal-200 dark:border-teal-900/50 px-4 py-2 text-center text-xs text-teal-800 dark:text-teal-200">
           {statusNotice}
         </div>
       )}
 
-      {incomingInvite && phase !== 'chatting' && (
+      {incomingInvite && phase !== 'chatting' && !timeoutInfo && (
         <div className="bg-white dark:bg-[#131c26] border-b border-teal-200 dark:border-teal-900/60 px-4 py-2.5">
           <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
             <span className="font-medium text-slate-800 dark:text-slate-100">
@@ -517,8 +679,11 @@ export default function App() {
         <LandingView
           onlineCount={onlineCount}
           isConnected={isConnected}
+          hasConnectedOnce={hasConnectedOnce}
+          isSlowColdStart={isSlowColdStart}
           savedFriends={savedFriends}
           onlineFriendTokens={onlineFriendTokens}
+          timeoutInfo={timeoutInfo}
           onStartChat={handleStartChat}
           onReconnectFriend={handleReconnectFriend}
           onOpenFriendsDrawer={() => setFriendsDrawerOpen(true)}
@@ -566,6 +731,62 @@ export default function App() {
         onRename={handleRenameFriend}
         onRemove={handleRemoveFriend}
       />
+
+      {showColdStartOverlay && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#071412]/78 backdrop-blur-md transition-opacity duration-500 ${
+            hasConnectedOnce ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-teal-400/20 bg-[#0f201e]/85 backdrop-blur-md p-6 sm:p-7 shadow-2xl text-center space-y-4">
+            <div className="relative mx-auto w-14 h-14 flex items-center justify-center">
+              <span
+                className="absolute inset-0 rounded-full border border-teal-400/25 animate-ping"
+                style={{ animationDuration: '2.2s' }}
+                aria-hidden="true"
+              />
+              <div className="relative w-12 h-12 rounded-2xl border border-teal-400/30 bg-teal-500/15 flex items-center justify-center">
+                <Loader2 className="w-6 h-6 text-teal-300 animate-spin" />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <h2 className="text-base font-semibold tracking-tight text-slate-100">
+                MBSTU Strangers
+              </h2>
+              <p className="text-xs sm:text-sm text-teal-100/85 leading-relaxed">
+                {isSlowColdStart
+                  ? 'Waking up campus server... this usually takes 30–50 seconds on the first visit.'
+                  : 'Connecting to campus server...'}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-center gap-1.5 pt-1" aria-hidden="true">
+              <span className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse" />
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse"
+                style={{ animationDelay: '0.2s' }}
+              />
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-pulse"
+                style={{ animationDelay: '0.4s' }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 shadow-lg text-center"
+        >
+          {toastMessage}
+        </div>
+      )}
     </div>
   );
 }
