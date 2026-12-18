@@ -420,11 +420,12 @@ async function bootstrap() {
   });
 
   app.get('/admin-stats', async (req, res) => {
-    const providedKey = typeof req.query.key === 'string' ? req.query.key : '';
-    if (providedKey !== ADMIN_KEY_WITH_HASH && providedKey !== ADMIN_KEY_NO_HASH) {
-      res.status(403).type('text/plain').send('Forbidden');
-      return;
-    }
+   const adminKey = (process.env.ADMIN_SECRET || '').trim();
+const providedKey = String(req.query.key || req.headers['x-admin-key'] || '').trim();
+if (!adminKey || providedKey !== adminKey) {
+  res.status(403).type('text/plain').send('Forbidden');
+  return;
+}
 
     const onlineNow = io.of('/').sockets.size;
     let totalVisits = analytics.totalVisits;
