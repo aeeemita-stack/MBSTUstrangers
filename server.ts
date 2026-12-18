@@ -754,6 +754,7 @@ async function bootstrap() {
 
   const storeOtpEntry = async (emailHash: string, otpHash: string) => {
     const key = `otp:${emailHash}`;
+    const attemptsKey = `otp_attempts:${emailHash}`;
     const entry: MemoryOtpEntry = {
       otpHash,
       attempts: 0,
@@ -762,11 +763,10 @@ async function bootstrap() {
     memoryOtps.set(key, entry);
     if (redis) {
       try {
-        await redis.set(
-          key,
-          JSON.stringify({ h: otpHash, a: 0 }),
-          { ex: OTP_TTL_SECONDS }
-        );
+        await Promise.all([
+          redis.set(key, JSON.stringify({ h: otpHash, a: 0 }), { ex: OTP_TTL_SECONDS }),
+          redis.del(attemptsKey),
+        ]);
       } catch (err) {
         handleRedisError('otp store', err);
       }
@@ -778,11 +778,13 @@ async function bootstrap() {
   ): Promise<{ otpHash: string; attempts: number; ttlSeconds: number } | null> => {
     pruneMemoryAuth();
     const key = `otp:${emailHash}`;
+    const attemptsKey = `otp_attempts:${emailHash}`;
     if (redis) {
       try {
-        const [raw, ttl] = await Promise.all([
+        const [raw, ttl, atomicAttempts] = await Promise.all([
           redis.get<string | { h?: string; a?: number }>(key),
           redis.ttl(key),
+          redis.get<number | string>(attemptsKey),
         ]);
         if (!raw) return null;
         const parsed =
@@ -790,9 +792,10 @@ async function bootstrap() {
             ? (JSON.parse(raw) as { h?: string; a?: number })
             : raw;
         if (typeof parsed?.h !== 'string') return null;
+        const attempts = Math.max(Number(parsed.a) || 0, Number(atomicAttempts) || 0);
         return {
           otpHash: parsed.h,
-          attempts: Number(parsed.a) || 0,
+          attempts,
           ttlSeconds: Math.max(1, Number(ttl) || OTP_TTL_SECONDS),
         };
       } catch (err) {
@@ -813,51 +816,68 @@ async function bootstrap() {
 
   const deleteOtpEntry = async (emailHash: string) => {
     const key = `otp:${emailHash}`;
+    const attemptsKey = `otp_attempts:${emailHash}`;
     memoryOtps.delete(key);
     if (redis) {
       try {
-        await redis.del(key);
+        await Promise.all([redis.del(key), redis.del(attemptsKey)]);
       } catch (err) {
         handleRedisError('otp delete', err);
       }
     }
   };
 
-  const bumpOtpAttempts = async (
+  const incrementOtpAttempts = async (
     emailHash: string,
-    otpHash: string,
-    nextAttempts: number,
     ttlSeconds: number
-  ) => {
+  ): Promise<number> => {
     const key = `otp:${emailHash}`;
+    const attemptsKey = `otp_attempts:${emailHash}`;
     const existing = memoryOtps.get(key);
+    let localCount = 1;
     if (existing) {
-      existing.attempts = nextAttempts;
+      existing.attempts += 1;
+      localCount = existing.attempts;
     }
     if (redis) {
       try {
-        await redis.set(
-          key,
-          JSON.stringify({ h: otpHash, a: nextAttempts }),
-          { ex: Math.max(1, ttlSeconds) }
-        );
+        const count = Number(await redis.incr(attemptsKey)) || localCount;
+        if (count === 1) {
+          await redis.expire(attemptsKey, Math.max(1, ttlSeconds));
+        }
+        return count;
       } catch (err) {
-        handleRedisError('otp bump attempts', err);
+        handleRedisError('otp incr attempts', err);
       }
     }
+    return localCount;
   };
+
+  const PRODUCTION_ORIGIN = 'https://mbstustrangers.onrender.com';
+  const isProductionEnv =
+    process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 
   const app = express();
   app.use('/api', express.json({ limit: '16kb' }));
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
     cors: {
-      origin: false,
+      origin: PRODUCTION_ORIGIN,
+      methods: ['GET', 'POST'],
+      credentials: true,
     },
     allowRequest: (req, callback) => {
       const origin = req.headers.origin;
       if (!origin) {
         callback(null, true);
+        return;
+      }
+      if (origin === PRODUCTION_ORIGIN) {
+        callback(null, true);
+        return;
+      }
+      if (isProductionEnv) {
+        callback(null, false);
         return;
       }
       try {
@@ -866,7 +886,7 @@ async function bootstrap() {
           ? req.headers['x-forwarded-host'][0]
           : req.headers['x-forwarded-host'];
         const expectedHost = (forwardedHost || req.headers.host || '').split(',')[0]?.trim();
-        callback(null, !expectedHost || originHost === expectedHost);
+        callback(null, Boolean(expectedHost) && originHost === expectedHost);
       } catch {
         callback(null, false);
       }
@@ -1029,8 +1049,7 @@ async function bootstrap() {
       return;
     }
 
-    const nextAttempts = stored.attempts + 1;
-    if (nextAttempts > OTP_MAX_ATTEMPTS) {
+    if (stored.attempts >= OTP_MAX_ATTEMPTS) {
       await deleteOtpEntry(emailHash);
       res.status(429).json({
         error: 'Too many wrong attempts. Please request a new verification code.',
@@ -1040,6 +1059,7 @@ async function bootstrap() {
 
     const providedOtpHash = sha256Salted(rawOtp, jwtSecret);
     if (!constantTimeEqualHex(providedOtpHash, stored.otpHash)) {
+      const nextAttempts = await incrementOtpAttempts(emailHash, stored.ttlSeconds);
       if (nextAttempts >= OTP_MAX_ATTEMPTS) {
         await deleteOtpEntry(emailHash);
         res.status(429).json({
@@ -1047,7 +1067,6 @@ async function bootstrap() {
         });
         return;
       }
-      await bumpOtpAttempts(emailHash, stored.otpHash, nextAttempts, stored.ttlSeconds);
       res.status(400).json({ error: 'Invalid or expired verification code.' });
       return;
     }
